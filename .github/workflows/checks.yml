@@ -18,6 +18,8 @@ jobs:
         run: swift test -Xswiftc -warnings-as-errors
       - name: Exercise offscreen SwiftUI and loopback delivery
         run: python3 verify.py
-      - name: Build the separate consumer
-        working-directory: Examples/OtherApp
-        run: swift build -c release -Xswiftc -warnings-as-errors
+      - name: Build the separate consumer from a versioned source archive
+        run: |
+          git archive --prefix=MacInteractionKit-release/ HEAD | tar -x -C "$RUNNER_TEMP"
+          swift build --package-path "$RUNNER_TEMP/MacInteractionKit-release/Examples/OtherApp" \
+            -c release -Xswiftc -warnings-as-errors
