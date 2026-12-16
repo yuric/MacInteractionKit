@@ -21,6 +21,7 @@ enum Section: String, CaseIterable { case board, reports }
     var showsNew = false
     var enabled = true
     var movement = false
+    var paused = false
 }
 
 struct Example: View {
@@ -39,7 +40,7 @@ struct Example: View {
             }
         }
         .recordInteractions(recorder, section: model.reports ? Section.reports : .board,
-                            enabled: model.enabled, movement: model.movement)
+                            enabled: model.enabled, movement: model.movement, paused: model.paused)
     }
 }
 
@@ -128,6 +129,31 @@ settle()
 mouse(90)
 precondition(events.count == count + 2 && events.last?.recording != events.first?.recording)
 precondition(events.last?.sequence == 2 && events.last?.control == "task.start")
+model.paused = true
+settle()
+precondition(events.last?.kind == .sectionLeft)
+let pausedCount = events.count
+mouse(90)
+recorder.outcome("ignored")
+precondition(events.count == pausedCount)
+model.paused = false
+settle()
+precondition(events.last?.kind == .sectionEntered && events.last?.sequence == 1)
+recorder.finish()
+precondition(events.last?.kind == .sectionLeft && events.last?.activeMS != nil)
+let finished = events.count
+mouse(90)
+precondition(events.count == finished && w.acceptsMouseMovedEvents == originalMovement)
+model.reports = true
+settle()
+precondition(events.last?.kind == .sectionEntered && events.last?.sequence == 1)
+recorder.cancel()
+let cancelled = events.count
+model.reports = false
+settle()
+mouse(90)
+recorder.outcome("ignored")
+precondition(events.count == cancelled && w.acceptsMouseMovedEvents == originalMovement)
 w.contentView = nil
 settle()
 let detachedCount = events.count

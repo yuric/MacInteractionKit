@@ -8,7 +8,8 @@ public final class InteractionRecorder {
     private let build: String
     private let emit: (Interaction) -> Void
     private var recording = UUID()
-    private var start = ProcessInfo.processInfo.systemUptime
+    private let origin = SuspendingClock.now
+    private var start: TimeInterval = 0
     private var sequence = 0
     private var interval = Interval()
     private var section: String?
@@ -21,6 +22,7 @@ public final class InteractionRecorder {
     private var changedMovement = false
     private var movement = false
     private var axReady = false
+    private var cancelled = false
 
     public init(app: StaticString, receive: @escaping @MainActor (Interaction) -> Void) {
         self.app = app.description
@@ -28,7 +30,10 @@ public final class InteractionRecorder {
         self.emit = receive
     }
 
-    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var now: TimeInterval {
+        let span = origin.duration(to: .now).components
+        return Double(span.seconds) + Double(span.attoseconds) / 1e18
+    }
 
     /// Add this only where the app knows something a pointer cannot prove.
     public func outcome(_ name: StaticString) {
@@ -36,8 +41,21 @@ public final class InteractionRecorder {
         send(.outcome, control: id)
     }
 
+    /// Close the current interval while consent is still valid. A future view update
+    /// may start a new recording. Use cancel() instead when revoking consent.
+    public func finish() {
+        if section != nil { send(.sectionLeft, duration: interval.finish(at: now)) }
+        stop()
+    }
+
+    /// Immediately stop monitoring. Even a stale view cannot reconnect this instance.
+    public func cancel() {
+        cancelled = true
+        stop()
+    }
+
     func connect(_ view: AttachmentView, section name: String?, movement moves: Bool) {
-        guard let name, let window = view.window else { disconnect(view); return }
+        guard !cancelled, let name, let window = view.window else { disconnect(view); return }
         if view !== host || observed !== window {
             stop()
             host = view
@@ -52,7 +70,7 @@ public final class InteractionRecorder {
             ) == .success
             observeFocus(window)
             let mask: NSEvent.EventTypeMask = [
-                .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved,
+                .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved, .scrollWheel,
                 .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
             ]
             monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
@@ -116,6 +134,12 @@ public final class InteractionRecorder {
                      NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
             observe(name, from: window)
         }
+        for (name, sender) in [(NSWindow.willCloseNotification, window as AnyObject),
+                               (NSApplication.willTerminateNotification, NSApp as AnyObject)] {
+            notifications.append(center.addObserver(forName: name, object: sender, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.finish() }
+            })
+        }
         observe(NSApplication.didBecomeActiveNotification, from: NSApp)
         observe(NSApplication.didResignActiveNotification, from: NSApp)
     }
@@ -130,10 +154,12 @@ public final class InteractionRecorder {
         guard let w = observed, e.window === w, w.isVisible, w.attachedSheet == nil,
               let host, host.window === w, !host.isHiddenOrHasHiddenAncestor else { return }
         let press = e.type == .leftMouseDown || e.type == .rightMouseDown || e.type == .otherMouseDown
-        guard press || (movement && (lastMove.map { e.timestamp - $0 >= 0.1 } ?? true)) else { return }
+        guard press || e.type == .scrollWheel || (movement && (lastMove.map { e.timestamp - $0 >= 0.1 } ?? true)) else { return }
         let local = host.convert(e.locationInWindow, from: nil)
         let bounds = host.bounds
         guard host.visibleRect.contains(local), bounds.width > 0, bounds.height > 0 else { return }
+        interval.activity(at: now)
+        guard e.type != .scrollWheel else { return }
         let point = CGPoint(x: (local.x - bounds.minX).rounded(),
                             y: (host.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y).rounded())
         if !press {
@@ -170,26 +196,28 @@ public final class InteractionRecorder {
 
     private func send(_ kind: Interaction.Kind, catalog: [String]? = nil, controls: [String]? = nil,
                       role: String? = nil, control: String? = nil,
-                      point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil, duration: Int? = nil) {
+                      point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil, duration: (key: Int, active: Int)? = nil) {
         guard let section else { return }
         sequence += 1
         emit(Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
                          elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
                          catalog: catalog, controls: controls, role: role, control: control, point: point, viewport: size, button: button,
-                         keyWindowMS: duration))
+                         keyWindowMS: duration?.key, activeMS: duration?.active))
     }
 }
 
 struct Attachment: NSViewRepresentable {
-    let recorder: InteractionRecorder
+    let recorder: InteractionRecorder?
     let section: String?
     let catalog: [String]
     let controls: [String]
     let movement: Bool
+    let paused: Bool
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
     func updateNSView(_ view: AttachmentView, context: Context) {
         if view.recorder !== recorder { view.recorder?.disconnect(view) }
         view.recorder = recorder
+        if paused, view.section != nil { recorder?.finish() }
         view.section = section
         view.catalog = catalog
         view.controls = controls

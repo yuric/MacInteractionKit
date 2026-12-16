@@ -3,14 +3,14 @@
 {"app":"sample","build":"dev","button":0,"control":"task.start","elapsedMS":155,"kind":"pointerDown","point":[160,90],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","role":"AXButton","schema":1,"section":"board","sequence":3,"viewport":[320,180]}
 {"app":"sample","build":"dev","button":0,"elapsedMS":156,"kind":"pointerDown","point":[160,150],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","role":"AXButton","schema":1,"section":"board","sequence":4,"viewport":[320,180]}
 {"app":"sample","build":"dev","controls":["reports.export","task.start"],"elapsedMS":156,"kind":"controlsChanged","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"board","sequence":5}
-{"app":"sample","build":"dev","elapsedMS":309,"keyWindowMS":0,"kind":"sectionLeft","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"board","sequence":6}
+{"app":"sample","build":"dev","elapsedMS":309,"activeMS":0,"keyWindowMS":0,"kind":"sectionLeft","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"board","sequence":6}
 {"app":"sample","build":"dev","controls":["reports.export","task.start"],"elapsedMS":309,"kind":"sectionEntered","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":7}
 {"app":"sample","build":"dev","button":0,"control":"reports.export","elapsedMS":461,"kind":"pointerDown","point":[160,150],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","role":"AXButton","schema":1,"section":"reports","sequence":8,"viewport":[320,180]}
 {"app":"sample","build":"dev","control":"export.finished","elapsedMS":461,"kind":"outcome","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":9}
 {"app":"sample","build":"dev","elapsedMS":612,"kind":"movement","point":[160,120],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":10,"viewport":[320,180]}
 {"app":"sample","build":"dev","elapsedMS":612,"kind":"movement","point":[160,120],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":11,"viewport":[320,180]}
 {"app":"sample","build":"dev","controls":["task.start"],"elapsedMS":613,"kind":"controlsChanged","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":12}
-{"app":"sample","build":"dev","elapsedMS":766,"keyWindowMS":0,"kind":"sectionLeft","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":13}
+{"app":"sample","build":"dev","elapsedMS":766,"activeMS":0,"keyWindowMS":0,"kind":"sectionLeft","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"reports","sequence":13}
 {"app":"sample","build":"dev","controls":["task.start"],"elapsedMS":766,"kind":"sectionEntered","recording":"3356473A-A765-42DE-8294-71BA433C2A5B","schema":1,"section":"board","sequence":14}
 {"app":"sample","build":"dev","button":0,"elapsedMS":917,"kind":"pointerDown","point":[160,150],"recording":"3356473A-A765-42DE-8294-71BA433C2A5B","role":"AXButton","schema":1,"section":"board","sequence":15,"viewport":[320,180]}
 {"app":"sample","build":"dev","catalog":["board","reports"],"controls":["task.start"],"elapsedMS":0,"kind":"sectionEntered","recording":"359FC602-52BF-4676-B6C9-CA45E795F24E","schema":1,"section":"board","sequence":1}

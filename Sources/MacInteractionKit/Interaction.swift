@@ -25,6 +25,8 @@ public struct Interaction: Codable, Sendable {
     public let viewport: CGSize?
     public let button: Int?
     public let keyWindowMS: Int?
+    /// Focused time, excluding periods over 60 seconds since focus or pointer activity.
+    public internal(set) var activeMS: Int? = nil
 }
 
 enum ProductName {
@@ -44,18 +46,32 @@ enum ProductName {
 
 struct Interval {
     private var started: TimeInterval?
+    private var lastActivity: TimeInterval?
     private var accrued: TimeInterval = 0
+    private var active: TimeInterval = 0
+
+    mutating func activity(at time: TimeInterval) {
+        guard let lastActivity else { return }
+        active += min(60, max(0, time - lastActivity))
+        self.lastActivity = time
+    }
+
     mutating func setFocused(_ focused: Bool, at time: TimeInterval) {
-        if focused, started == nil { started = time }
-        if !focused, let start = started {
+        if focused, started == nil {
+            started = time
+            lastActivity = time
+        } else if !focused, let start = started {
+            activity(at: time)
             accrued += max(0, time - start)
             started = nil
+            lastActivity = nil
         }
     }
-    mutating func finish(at time: TimeInterval) -> Int {
+
+    mutating func finish(at time: TimeInterval) -> (key: Int, active: Int) {
         setFocused(false, at: time)
         defer { self = Interval() }
-        return Int((accrued * 1000).rounded())
+        return (Int((accrued * 1000).rounded()), Int((active * 1000).rounded()))
     }
 }
 
@@ -84,16 +100,19 @@ public extension View {
     }
 
     /// Mount once per window, at the root of an approved, non-sensitive surface.
+    /// Use paused for temporary exclusions while still opted in. This finishes the prior
+    /// approved section. Disabling instead detaches silently, including on withdrawal.
     /// A section must be a fixed vocabulary of app-defined enum cases.
     @MainActor
     func recordInteractions<Section: RawRepresentable & CaseIterable>(
-        _ recorder: InteractionRecorder, section: Section, enabled: Bool, movement: Bool = false
+        _ recorder: InteractionRecorder?, section: Section, enabled: Bool, movement: Bool = false,
+        paused: Bool = false
     ) -> some View where Section.RawValue == String {
-        let catalog = enabled ? Section.allCases.compactMap { ProductName.checked($0.rawValue) }.sorted() : []
+        let catalog = enabled && !paused ? Section.allCases.compactMap { ProductName.checked($0.rawValue) }.sorted() : []
         let name = catalog.contains(section.rawValue) ? section.rawValue : nil
         return backgroundPreferenceValue(ControlKey.self) { ids in
             Attachment(recorder: recorder, section: name, catalog: catalog,
-                       controls: ids.sorted(), movement: movement)
+                       controls: ids.sorted(), movement: movement, paused: enabled && paused)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
     }

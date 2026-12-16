@@ -18,8 +18,8 @@ import Testing
     interval.setFocused(false, at: 3)
     interval.setFocused(false, at: 8)
     interval.setFocused(true, at: 10)
-    #expect(interval.finish(at: 10.25) == 2250)
-    #expect(interval.finish(at: 14) == 0)
+    #expect(interval.finish(at: 10.25) == (2250, 2250))
+    #expect(interval.finish(at: 14) == (0, 0))
 }
 
 @Test func transportAcceptsHTTPSAndRejectsCleartext() throws {
@@ -43,4 +43,18 @@ import Testing
     let recorder = InteractionRecorder(app: "tester") { _ in sent += 1 }
     recorder.outcome("never")
     #expect(sent == 0)
+}
+
+@Test func activeTimeIgnoresIdleTailsAndBackgroundActivity() {
+    var interval = Interval()
+    interval.setFocused(true, at: 0)
+    interval.setFocused(true, at: 70)
+    interval.activity(at: 100)
+    interval.setFocused(false, at: 105)
+    interval.activity(at: 210)
+    interval.setFocused(true, at: 300)
+    interval.activity(at: 350)
+    let timing = interval.finish(at: 500)
+    #expect(timing.key == 305_000)
+    #expect(timing.active == 175_000)
 }

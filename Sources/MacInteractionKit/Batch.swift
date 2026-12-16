@@ -1,7 +1,7 @@
 import Foundation
 
 /// Creates a JSON request for the host's authenticated transport. No background
-/// work, retries or storage are started by the library.
+/// work, retries or storage are started by this request builder.
 public enum InteractionBatch {
     public enum Invalid: Error { case empty, endpoint }
     public static func request(for events: [Interaction], to endpoint: URL) throws -> URLRequest {
