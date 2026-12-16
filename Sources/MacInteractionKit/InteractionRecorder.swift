@@ -1,0 +1,214 @@
+import AppKit
+import SwiftUI
+
+/// A per-window, opt-in recorder. The host owns transport, storage and consent.
+@MainActor
+public final class InteractionRecorder {
+    private let app: String
+    private let build: String
+    private let emit: (Interaction) -> Void
+    private var recording = UUID()
+    private var start = ProcessInfo.processInfo.systemUptime
+    private var sequence = 0
+    private var interval = Interval()
+    private var section: String?
+    private var currentControls: [String] = []
+    private var lastMove: TimeInterval?
+    private weak var host: AttachmentView?
+    private weak var observed: NSWindow?
+    private var monitor: Any?
+    private var notifications: [NSObjectProtocol] = []
+    private var changedMovement = false
+    private var movement = false
+    private var axReady = false
+
+    public init(app: StaticString, receive: @escaping @MainActor (Interaction) -> Void) {
+        self.app = app.description
+        self.build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        self.emit = receive
+    }
+
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Add this only where the app knows something a pointer cannot prove.
+    public func outcome(_ name: StaticString) {
+        guard let id = ProductName.checked(name.description) else { return }
+        send(.outcome, control: id)
+    }
+
+    func connect(_ view: AttachmentView, section name: String?, movement moves: Bool) {
+        guard let name, let window = view.window else { disconnect(view); return }
+        if view !== host || observed !== window {
+            stop()
+            host = view
+            observed = window
+            start = now
+            recording = UUID()
+            sequence = 0
+            // Resolve only this process's own accessibility hierarchy.
+            var role: CFTypeRef?
+            axReady = AXUIElementCopyAttributeValue(
+                AXUIElementCreateApplication(getpid()), kAXRoleAttribute as CFString, &role
+            ) == .success
+            observeFocus(window)
+            let mask: NSEvent.EventTypeMask = [
+                .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved,
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+            ]
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                MainActor.assumeIsolated { self?.observe(event) }
+                return event
+            }
+        }
+        if moves != movement {
+            if moves && !window.acceptsMouseMovedEvents {
+                window.acceptsMouseMovedEvents = true
+                changedMovement = true
+            } else if !moves && changedMovement {
+                window.acceptsMouseMovedEvents = false
+                changedMovement = false
+            }
+            movement = moves
+            lastMove = nil
+        }
+        if name != section {
+            if section != nil { send(.sectionLeft, duration: interval.finish(at: now)) }
+            section = name
+            updateFocus()
+            currentControls = view.controls
+            send(.sectionEntered, catalog: sequence == 0 ? view.catalog : nil, controls: currentControls)
+        } else if currentControls != view.controls {
+            currentControls = view.controls
+            send(.controlsChanged, controls: currentControls)
+        }
+    }
+
+    func disconnect(_ view: AttachmentView) {
+        if host === view { stop() }
+    }
+
+    private func stop() {
+        // Detachment also covers withdrawal. Never flush a final event after consent ends.
+        section = nil
+        currentControls = []
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        notifications.forEach(NotificationCenter.default.removeObserver)
+        notifications.removeAll()
+        if changedMovement { observed?.acceptsMouseMovedEvents = false }
+        observed = nil
+        host = nil
+        changedMovement = false
+        movement = false
+        lastMove = nil
+        interval = Interval()
+    }
+
+    private func observeFocus(_ window: NSWindow) {
+        let center = NotificationCenter.default
+        func observe(_ name: Notification.Name, from sender: AnyObject) {
+            notifications.append(center.addObserver(forName: name, object: sender, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.updateFocus() }
+            })
+        }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+            observe(name, from: window)
+        }
+        observe(NSApplication.didBecomeActiveNotification, from: NSApp)
+        observe(NSApplication.didResignActiveNotification, from: NSApp)
+    }
+
+    private func updateFocus() {
+        guard let w = observed else { return }
+        interval.setFocused(NSApp.isActive && w.isKeyWindow && w.isVisible && !w.isMiniaturized
+                            && w.attachedSheet == nil, at: now)
+    }
+
+    private func observe(_ e: NSEvent) {
+        guard let w = observed, e.window === w, w.isVisible, w.attachedSheet == nil,
+              let host, host.window === w, !host.isHiddenOrHasHiddenAncestor else { return }
+        let press = e.type == .leftMouseDown || e.type == .rightMouseDown || e.type == .otherMouseDown
+        guard press || (movement && (lastMove.map { e.timestamp - $0 >= 0.1 } ?? true)) else { return }
+        let local = host.convert(e.locationInWindow, from: nil)
+        let bounds = host.bounds
+        guard host.visibleRect.contains(local), bounds.width > 0, bounds.height > 0 else { return }
+        let point = CGPoint(x: (local.x - bounds.minX).rounded(),
+                            y: (host.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y).rounded())
+        if !press {
+            lastMove = e.timestamp
+            send(.movement, point: point, size: bounds.size)
+            return
+        }
+        let screenPoint = w.convertPoint(toScreen: e.locationInWindow)
+        let target = axReady ? Self.control(at: screenPoint, in: w) : nil
+        let id = target?.name.flatMap { currentControls.contains($0) ? $0 : nil }
+        send(.pointerDown, role: target?.role, control: id, point: point, size: bounds.size,
+             button: e.buttonNumber)
+    }
+
+    // Match interactive roles only. Never query titles, values, labels or text.
+    private static func control(at point: CGPoint, in window: NSWindow) -> (role: String, name: String?)? {
+        var item = window.accessibilityHitTest(point) as AnyObject?
+        for _ in 0..<12 {
+            guard let node = item, node.responds(to: #selector(NSAccessibilityProtocol.accessibilityRole)),
+                  let role = node.accessibilityRole()?.rawValue else { break }
+            switch role {
+            case "AXButton", "AXRadioButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton",
+                 "AXSlider", "AXLink", "AXTab", "AXSwitch", "AXRow", "AXIncrementor":
+                let id = node.responds(to: #selector(NSAccessibilityElementProtocol.accessibilityIdentifier))
+                    ? node.accessibilityIdentifier() : nil
+                return (role, ProductName.control(id))
+            default:
+                guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityParent)) else { return nil }
+                item = node.accessibilityParent() as AnyObject?
+            }
+        }
+        return nil
+    }
+
+    private func send(_ kind: Interaction.Kind, catalog: [String]? = nil, controls: [String]? = nil,
+                      role: String? = nil, control: String? = nil,
+                      point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil, duration: Int? = nil) {
+        guard let section else { return }
+        sequence += 1
+        emit(Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
+                         elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
+                         catalog: catalog, controls: controls, role: role, control: control, point: point, viewport: size, button: button,
+                         keyWindowMS: duration))
+    }
+}
+
+struct Attachment: NSViewRepresentable {
+    let recorder: InteractionRecorder
+    let section: String?
+    let catalog: [String]
+    let controls: [String]
+    let movement: Bool
+    func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
+    func updateNSView(_ view: AttachmentView, context: Context) {
+        if view.recorder !== recorder { view.recorder?.disconnect(view) }
+        view.recorder = recorder
+        view.section = section
+        view.catalog = catalog
+        view.controls = controls
+        view.movement = movement
+        view.refresh()
+    }
+    static func dismantleNSView(_ view: AttachmentView, coordinator: ()) {
+        view.recorder?.disconnect(view)
+        view.recorder = nil
+    }
+}
+
+final class AttachmentView: NSView {
+    var recorder: InteractionRecorder?
+    var section: String?
+    var catalog: [String] = []
+    var controls: [String] = []
+    var movement = false
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh() }
+    func refresh() { recorder?.connect(self, section: section, movement: movement) }
+}

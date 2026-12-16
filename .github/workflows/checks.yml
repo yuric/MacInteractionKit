@@ -1,0 +1,23 @@
+name: Swift
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check package
+        run: swift test -Xswiftc -warnings-as-errors
+      - name: Exercise offscreen SwiftUI and loopback delivery
+        run: python3 verify.py
+      - name: Build the separate consumer
+        working-directory: Examples/OtherApp
+        run: swift build -c release -Xswiftc -warnings-as-errors
