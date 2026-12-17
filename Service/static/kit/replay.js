@@ -6,6 +6,7 @@
     ["sectionEntered", ["Entered section", "section"]],
     ["sectionTime", ["Time in section", "section"]],
     ["sectionLeft", ["Left section", "section"]],
+    ["layout", ["Control layout", "control"]],
     ["controlsChanged", ["Controls changed", "control"]],
     ["pointerDown", ["Pointer press", "press"]],
     ["movement", ["Pointer sample", "sample"]],
@@ -21,18 +22,83 @@
   const pair = value => Array.isArray(value) && value.length === 2 &&
     Number.isFinite(value[0]) && Number.isFinite(value[1]);
 
+  const roles = new Map([
+    ["AXButton", "button"], ["AXRadioButton", "radio button"], ["AXCheckBox", "checkbox"],
+    ["AXPopUpButton", "pop-up menu"], ["AXMenuButton", "menu"], ["AXSlider", "slider"],
+    ["AXLink", "link"], ["AXTab", "tab"], ["AXSwitch", "switch"], ["AXRow", "row"],
+    ["AXIncrementor", "stepper"], ["control", "control"]
+  ]);
+  const validID = value => typeof value === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(value);
+  const inventory = values => Array.isArray(values) ? values.slice(0, 512).filter(validID) : [];
+
+  // Decode the whole snapshot or discard it. Partial frames could leave a false click target.
+  function readLayout(raw) {
+    if (!pair(raw.viewport) || !raw.viewport.every(n => integer(n, 1) && n <= 100000) ||
+        !Array.isArray(raw.nodes) || raw.nodes.length > 128) return null;
+    const [width, height] = raw.viewport;
+    const nodes = [];
+    for (const item of raw.nodes) {
+      if (!item || !roles.has(item.role) || ("id" in item && !validID(item.id)) ||
+          Object.keys(item).some(key => !["role", "rect", "id"].includes(key)) ||
+          !Array.isArray(item.rect) || item.rect.length !== 4) return null;
+      const [x, y, w, h] = item.rect;
+      if (!integer(x, 0) || !integer(y, 0) || !integer(w, 1) || !integer(h, 1) ||
+          x + w > width || y + h > height) return null;
+      nodes.push({ role: item.role, id: item.id || "", x, y, w, h });
+    }
+    return { width, height, ratio: width / height, nodes };
+  }
+
+  function previousLayout(host, previousSequence) {
+    if (!previousSequence) return null;
+    const script = host.ownerDocument.getElementById("replay-previous-layout");
+    if (!script || script.type !== "application/json") return null;
+    try {
+      const raw = JSON.parse(script.textContent);
+      if (raw?.schema === 1 && raw.kind === "layout" && integer(raw.sequence, 1) &&
+          raw.sequence <= previousSequence && integer(raw.elapsedMS, 0)) {
+        return { recording: raw.recording, section: raw.section, time: raw.elapsedMS, scene: readLayout(raw) };
+      }
+    } catch { /* A corrupt page hint cannot replace the current page's own data. */ }
+    return null;
+  }
+
+  function readable(id) {
+    const words = id.replace(/([a-z0-9])([A-Z])(?=[a-z])/g, (_, before, after) => before + " " + after.toLowerCase())
+      .replace(/[._-]+/g, " ").trim();
+    return words ? words[0].toUpperCase() + words.slice(1) : id;
+  }
+
+  function targetName(id) {
+    return readable(id.replace(/^(?:nav|tab|sidebar|navigation)[._-](?=.)/i, ""));
+  }
+
   function readGeometry(raw) {
     if (!pair(raw.viewport) || !pair(raw.point)) return null;
     const [width, height] = raw.viewport;
     const [x, y] = raw.point;
     const ratio = width / height;
     // SDK pointer coordinates are rounded even when the viewport has fractional dimensions.
-    if (width <= 0 || height <= 0 || !Number.isFinite(ratio) || ratio <= 0 ||
+    if (width <= 0 || height <= 0 || width > 100000 || height > 100000 || !Number.isFinite(ratio) || ratio <= 0 ||
         x < 0 || y < 0 || x > width + 0.5 || y > height + 0.5) return null;
     return { width, height, x, y, ratio, left: Math.min(1, x / width), top: Math.min(1, y / height) };
   }
 
-  function readTrace(entries, previousSequence) {
+  function matchesLayout(scene, size) {
+    // The SDK rounds layout bounds up and leaves pointer viewports fractional.
+    return scene.width === Math.ceil(size.width) && scene.height === Math.ceil(size.height);
+  }
+
+  function viewportChanged(scene, view, event) {
+    const size = event.geometry || event.snapshot;
+    if (!size) return false;
+    if (scene) return !matchesLayout(scene, size);
+    if (!view) return false;
+    if (event.snapshot) return !matchesLayout(event.snapshot, view);
+    return view.width !== size.width || view.height !== size.height;
+  }
+
+  function readTrace(entries, previousSequence, seed) {
     const events = [];
     let recording = "";
     let skipped = 0;
@@ -43,14 +109,19 @@
         skipped++;
         continue;
       }
+      const snapshot = raw.kind === "layout" ? readLayout(raw) : null;
+      if (raw.kind === "layout" && !snapshot) {
+        skipped++;
+        continue;
+      }
       recording = raw.recording;
       const isPointer = raw.kind === "pointerDown" || raw.kind === "movement";
       events.push({
         sequence: raw.sequence, time: raw.elapsedMS, kind: raw.kind, section: label(raw.section),
         active: raw.activeMS, focused: raw.keyWindowMS,
         control: label(raw.control), app: label(raw.app), build: label(raw.build),
-        controls: Array.isArray(raw.controls) ? raw.controls.slice(0, 4).map(label).filter(Boolean) : [],
-        controlCount: Array.isArray(raw.controls) ? raw.controls.length : 0,
+        controls: inventory(raw.controls), catalog: inventory(raw.catalog), snapshot,
+        role: raw.role === "control" ? undefined : roles.get(raw.role), button: raw.button,
         isPointer, geometry: isPointer ? readGeometry(raw) : null
       });
     }
@@ -58,39 +129,91 @@
     events.sort((a, b) => a.sequence - b.sequence);
     const ordered = [];
     const presses = [];
+    const clicks = [];
+    const sections = new Map();
     let missing = 0;
     let previous = null;
     let view = null;
+    let scene = null;
+    let controls = [];
     let lastPress = -1;
     let context = 0;
+    let lastClick = null;
+    let action = null;
     for (const event of events) {
-      if (previous && (event.sequence <= previous.sequence || event.time < previous.time)) {
+      if (event.sequence <= (previous?.sequence ?? previousSequence) || event.time < (previous?.time ?? 0)) {
         skipped++;
         continue;
       }
+      event.index = ordered.length;
       event.gap = event.sequence - (previous?.sequence ?? previousSequence) - 1;
       missing += event.gap;
-      const sectionChange = event.kind === "sectionEntered" || event.kind === "sectionLeft" ||
-        event.section !== previous?.section;
-      const viewportChange = view && event.geometry &&
-        (view.width !== event.geometry.width || view.height !== event.geometry.height);
-      if (event.gap || sectionChange || viewportChange || (event.isPointer && !event.geometry)) {
-        view = null;
+
+      // Keep per-event references to shared immutable snapshots for instant reverse seeks.
+      const navigation = event.kind === "sectionEntered" || event.kind === "sectionLeft" ||
+        event.section !== (previous ?? seed)?.section;
+      if (!previous && seed?.recording === recording && seed.time <= event.time) scene = seed.scene;
+      const resized = viewportChanged(scene, view, event);
+      if (event.gap || navigation || resized || (event.isPointer && !event.geometry)) {
+        view = scene = action = null;
         lastPress = -1;
         context++;
       }
+      if (navigation || event.gap) controls = [];
+      if (event.kind === "sectionEntered" || event.kind === "controlsChanged") controls = event.controls;
+      if (event.snapshot) scene = event.snapshot;
       if (event.geometry) view = event.geometry;
-      if (event.kind === "pointerDown" && event.geometry) {
-        lastPress = presses.length;
-        presses.push({ time: event.time, geometry: event.geometry, context });
+      if (event.gap || (previous && previous.section !== event.section && event.kind !== "sectionEntered")) {
+        lastClick = null;
       }
+      if (event.kind === "pointerDown") {
+        clicks.push(event);
+        lastClick = event;
+        if (event.geometry) {
+          lastPress = presses.length;
+          presses.push({ time: event.time, geometry: event.geometry, context });
+        }
+      } else if (event.kind === "sectionEntered") {
+        // Report temporal proximity only. A press does not prove why the app navigated.
+        if (lastClick && lastClick.section !== event.section && event.time - lastClick.time <= 5000) {
+          lastClick.transition = { section: event.section, delay: event.time - lastClick.time };
+          event.fromClick = lastClick.index;
+        }
+        lastClick = null;
+      }
+
+      if (event.kind === "sectionEntered") {
+        for (const id of event.catalog) {
+          if (!sections.has(id) && sections.size < 512) sections.set(id, {});
+        }
+      }
+      if (!sections.has(event.section) && sections.size < 512) sections.set(event.section, {});
+      const section = sections.get(event.section);
+      if (section) {
+        // SwiftUI settles just after entry. Jump to the first actual layout if
+        // it immediately follows entry, without hiding intervening actions.
+        if (event.snapshot && previous?.kind === "sectionEntered" && event.time - previous.time <= 500 &&
+            !event.gap && section.index === previous.index) section.index = event.index;
+        section.index ??= event.index;
+        if ((event.kind === "sectionTime" || event.kind === "sectionLeft") && integer(event.active, 0)) {
+          section.active = (section.active || 0) + event.active;
+        }
+      }
+
+      if (action === null || ["pointerDown", "sectionEntered", "sectionLeft", "outcome"].includes(event.kind)) {
+        action = event.index;
+      }
+      event.action = action;
+      event.clickIndex = clicks.length - 1;
+      event.scene = scene;
+      event.inventory = controls;
       event.view = view;
       event.lastPress = lastPress;
       event.context = context;
       previous = event;
       ordered.push(event);
     }
-    return { events: ordered, presses, missing, skipped };
+    return { events: ordered, presses, clicks, sections, missing, skipped };
   }
 
   function timecode(value) {
@@ -109,12 +232,25 @@
       pieces.push(number.format(event.active / 1000) + "s active", number.format(event.focused / 1000) + "s focused");
     }
     if (event.kind === "controlsChanged" && event.controls.length) {
-      const more = event.controlCount - event.controls.length;
-      pieces.push(event.controls.join(", ") + (more > 0 ? " +" + count.format(more) : ""));
+      const more = event.controls.length - 4;
+      pieces.push(event.controls.slice(0, 4).join(", ") + (more > 0 ? " +" + count.format(more) : ""));
     }
+    if (event.snapshot) pieces.push(count.format(event.snapshot.nodes.length) +
+      (event.snapshot.nodes.length === 1 ? " control" : " controls"));
     if (event.geometry) pieces.push(number.format(event.geometry.x) + ", " + number.format(event.geometry.y) + " pt");
     if (event.gap) pieces.push(count.format(event.gap) + " missing before #" + event.sequence);
     return pieces.filter(Boolean).join(" · ");
+  }
+
+  function clickText(event) {
+    const verb = event.button === 1 ? "Right-clicked" : "Clicked";
+    if (event.control) return verb + " " + targetName(event.control) + " from " + readable(event.section);
+    return verb + (event.role ? " a " + event.role : "") + " in " + readable(event.section);
+  }
+
+  function transitionText(event) {
+    const next = event.transition;
+    return next ? readable(next.section) + " opened " + count.format(next.delay) + " ms later" : "";
   }
 
   function timelineMarkers(events, start, span) {
@@ -133,8 +269,10 @@
 
     const doc = host.ownerDocument;
     const browser = doc.defaultView;
-    const previousSequence = Number(host.dataset.previous) || 0;
-    const { events, presses, missing, skipped } = readTrace(entries, previousSequence);
+    const value = Number(host.dataset.previous);
+    const previousSequence = integer(value, 1) ? value : 0;
+    const { events, presses, clicks, sections, missing, skipped } =
+      readTrace(entries, previousSequence, previousLayout(host, previousSequence));
     const start = previousSequence ? events[0]?.time ?? 0 : 0;
     const duration = events.at(-1)?.time ?? 0;
     const durationDisplay = timecode(duration);
@@ -181,20 +319,60 @@
     lights.append(node("i"), node("i"), node("i"));
     const title = node("span", "window-title", events[0]?.app || "Recorded viewport");
     if (events[0]?.build) title.title = events[0].app + " · " + events[0].build;
-    chrome.append(lights, title, node("span", "mode", "Schematic"));
+    const mode = node("span", "mode");
+    chrome.append(lights, title, mode);
+
+    const navigation = node("div", "sections");
+    navigation.setAttribute("role", "group");
+    navigation.setAttribute("aria-label", "Jump to section · active time on this page");
+    navigation.hidden = !sections.size;
+    for (const [id, section] of sections) {
+      const tab = node("button", "section", readable(id));
+      tab.type = "button";
+      tab.disabled = section.index === undefined;
+      if (!tab.disabled) tab.dataset.index = section.index;
+      tab.title = tab.disabled ? id + " · Not visited on this page" : "Jump to " + id;
+      if (section.active !== undefined) {
+        const duration = section.active < 1000 ? count.format(section.active) + " ms" :
+          number.format(section.active / 1000) + " s";
+        tab.append(node("span", "active-time", duration));
+        tab.title += " · " + duration + " active on this page";
+      }
+      navigation.append(tab);
+      section.tab = tab;
+    }
 
     const stage = node("div", "stage");
     stage.setAttribute("aria-hidden", "true");
+    const inventoryPanel = node("div", "inventory");
+    const declared = node("div", "declared");
+    inventoryPanel.append(node("span", "field-label", "Declared controls"), declared);
+    const canvas = node("div", "canvas");
     const viewport = node("div", "viewport");
+    const surface = node("div", "surface");
+    const callout = node("div", "callout");
     const pointer = node("div", "pointer");
     const rings = Array.from({ length: 6 }, () => node("span", "ring"));
-    viewport.append(...rings, pointer);
+    viewport.append(surface, ...rings, pointer, callout);
     const stageMessage = node("div", "stage-message");
     const crosshair = node("span", "crosshair");
     const message = node("strong", "message");
     const hint = node("span", "hint");
     stageMessage.append(crosshair, message, hint);
-    stage.append(viewport, stageMessage);
+    canvas.append(viewport, stageMessage);
+    stage.append(inventoryPanel, canvas);
+
+    const caption = node("div", "caption");
+    const story = node("div", "story");
+    const headline = node("strong", "headline");
+    const explanation = node("span", "explanation");
+    story.append(headline, explanation);
+    const previousClick = action("Previous click", "previous");
+    const nextClick = action("Next click", "next");
+    const jumps = node("div", "jumps");
+    jumps.hidden = !clicks.length;
+    jumps.append(previousClick, node("span", "jump-label", "Click"), nextClick);
+    caption.append(story, jumps);
 
     const metadata = node("dl", "metadata");
     const section = field("Section");
@@ -244,15 +422,21 @@
       legend.append(item);
     }
     playback.append(transport, timeline, legend);
-    player.append(chrome, stage, metadata, playback);
+    player.append(chrome, navigation, stage, caption, metadata, playback);
 
     const inspector = node("section", "inspector");
     inspector.setAttribute("aria-label", "Recorded events");
     const inspectorHeader = node("header", "inspector-header");
-    const inspectorTitle = node("h2", "inspector-title", "Events");
-    const eventCount = node("span", "count", count.format(events.length));
-    eventCount.setAttribute("aria-label", count.format(events.length) + " recorded events");
-    inspectorHeader.append(inspectorTitle, eventCount);
+    function filter(name, size) {
+      const button = node("button", "filter", name);
+      button.type = "button";
+      button.append(node("span", "count", count.format(size)));
+      button.disabled = !size;
+      inspectorHeader.append(button);
+      return button;
+    }
+    const showEvents = filter("Events", events.length);
+    const showClicks = filter("Clicks", clicks.length);
     const list = node("ol", "events");
     const listEmpty = node("p", "list-empty", "No events to display.");
     const inspectorFooter = node("footer", "inspector-footer");
@@ -277,6 +461,13 @@
     let renderedEvent = null;
     let renderedGap = null;
     let renderedView = null;
+    let renderedEventSize;
+    let renderedScene = null;
+    let renderedInventory = null;
+    let renderedAction = null;
+    let activeSection = null;
+    let activeTarget = null;
+    let clicksOnly = false;
     let listStart = -1;
     let listRows = [];
     let activeRow = null;
@@ -322,27 +513,34 @@
       return low - 1;
     }
 
-    function renderList(index) {
+    function renderList(current) {
+      const rows = clicksOnly ? clicks : events;
+      const index = clicksOnly ? events[current]?.clickIndex ?? -1 : current;
       const start = Math.floor(Math.max(0, index) / pageSize) * pageSize;
-      list.hidden = !events.length;
-      listEmpty.hidden = Boolean(events.length);
+      list.classList.toggle("clicks-only", clicksOnly);
+      showEvents.setAttribute("aria-pressed", String(!clicksOnly));
+      showClicks.setAttribute("aria-pressed", String(clicksOnly));
+      list.hidden = !rows.length;
+      listEmpty.hidden = Boolean(rows.length);
       if (start !== listStart) {
         const fragment = doc.createDocumentFragment();
         listRows = [];
-        for (let i = start; i < Math.min(events.length, start + pageSize); i++) {
-          const event = events[i];
+        for (let i = start; i < Math.min(rows.length, start + pageSize); i++) {
+          const event = rows[i];
           const [name, tone] = kinds.get(event.kind);
           const entry = node("li", "event");
           const button = node("button", "event-button");
           button.type = "button";
-          button.dataset.index = i;
+          button.dataset.index = event.index;
           button.dataset.tone = tone;
           const signal = node("span", "event-signal");
           signal.setAttribute("aria-hidden", "true");
           const body = node("span", "event-body");
           const details = describe(event);
-          body.append(node("span", "event-name", name), node("span", "event-details", details));
-          if (details) body.title = details;
+          const heading = clicksOnly ? clickText(event) : name;
+          const note = clicksOnly ? transitionText(event) || details : details;
+          body.append(node("span", "event-name", heading), node("span", "event-details", note));
+          body.title = heading + " · " + details;
           const timestamp = node("time", "event-time", timecode(event.time));
           timestamp.dateTime = "PT" + event.time / 1000 + "S";
           button.append(signal, body, timestamp);
@@ -366,8 +564,9 @@
         if (top < list.scrollTop) list.scrollTop = top;
         if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
       }
-      position.textContent = index >= 0 ? "Event " + count.format(index + 1) + " of " + count.format(events.length)
-        : events.length ? "Before first event" : "No recording";
+      const unit = clicksOnly ? "Click" : "Event";
+      position.textContent = index >= 0 ? unit + " " + count.format(index + 1) + " of " + count.format(rows.length)
+        : rows.length ? "Before first " + unit.toLowerCase() : "No recording";
     }
 
     function place(element, geometry) {
@@ -375,38 +574,149 @@
       element.style.top = (geometry.top * 100) + "%";
     }
 
+    function drawScene(scene) {
+      const fragment = doc.createDocumentFragment();
+      for (const item of scene?.nodes || []) {
+        const box = node("div", "box");
+        box.dataset.role = item.role;
+        if (item.id) box.classList.add("is-named");
+        box.style.left = 100 * item.x / scene.width + "%";
+        box.style.top = 100 * item.y / scene.height + "%";
+        box.style.width = 100 * item.w / scene.width + "%";
+        box.style.height = 100 * item.h / scene.height + "%";
+        const text = item.id ? targetName(item.id) : roles.get(item.role);
+        box.append(node("span", "box-label", text));
+        box.title = text + " · " + roles.get(item.role);
+        fragment.append(box);
+      }
+      surface.replaceChildren(fragment);
+      viewport.classList.toggle("has-layout", Boolean(scene?.nodes.length));
+      renderedScene = scene;
+    }
+
+    function drawInventory(ids) {
+      const fragment = doc.createDocumentFragment();
+      for (const id of ids || []) {
+        const chip = node("span", "chip", targetName(id));
+        chip.title = id;
+        fragment.append(chip);
+      }
+      declared.replaceChildren(fragment);
+      inventoryPanel.hidden = !ids?.length;
+      renderedInventory = ids;
+    }
+
+    function drawCaption(action, insideGap) {
+      headline.textContent = insideGap ? "Recording gap" : !action ? "Session replay"
+        : action.kind === "pointerDown" ? clickText(action)
+        : action.kind === "sectionLeft" ? "Left " + readable(action.section)
+        : action.kind === "outcome" ? "Outcome · " + readable(action.control)
+        : action.kind === "sectionEntered" ? readable(action.section) + " opened"
+        : "In " + readable(action.section);
+      const from = events[action?.fromClick];
+      const next = clicks[(action?.clickIndex ?? -1) + 1];
+      explanation.textContent = insideGap ? "Playback resumes at the next event."
+        : from ? count.format(action.time - from.time) + " ms after the click in " + readable(from.section)
+        : action?.kind === "pointerDown" ? transitionText(action) || describe(action)
+        : action?.kind === "sectionEntered" && next ? "Next recorded click at " + timecode(next.time)
+        : action?.kind === "sectionEntered" ? "No further clicks on this page."
+        : action ? describe(action) : "Select an event to start.";
+      caption.classList.toggle("is-click", action?.kind === "pointerDown");
+      renderedAction = action;
+    }
+
+    function drawTarget(action, event) {
+      activeTarget?.classList.remove("is-target");
+      activeTarget = null;
+      callout.hidden = true;
+      if (action?.kind !== "pointerDown" || action.scene !== renderedScene) return;
+      const { control, geometry } = action;
+      if (control && renderedInventory) {
+        activeTarget = declared.children[renderedInventory.indexOf(control)];
+        if (activeTarget) {
+          activeTarget.classList.add("is-target");
+          declared.scrollTop = activeTarget.offsetTop - (declared.clientHeight - activeTarget.offsetHeight) / 2;
+          declared.scrollLeft = activeTarget.offsetLeft - (declared.clientWidth - activeTarget.offsetWidth) / 2;
+        }
+      }
+      if (!geometry) return;
+      const { x, y } = geometry;
+      // IDs can repeat. Highlight only a named node that also contains this exact press.
+      if (control && renderedScene) {
+        const index = renderedScene.nodes.findIndex(item => item.id === control &&
+          x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h);
+        activeTarget = surface.children[index];
+        activeTarget?.classList.add("is-target");
+      }
+      if (event.view === geometry) {
+        callout.textContent = control ? targetName(control) : action.role || "Click";
+        callout.hidden = false;
+        place(callout, geometry);
+        callout.style.setProperty("--mik-offset", -geometry.left * 100 + "%");
+        callout.classList.toggle("below", geometry.top < 0.35);
+      }
+    }
+
     function renderStage(index) {
       const event = events[index] ?? null;
       const insideGap = Boolean(events[index + 1]?.gap && elapsed > (event?.time ?? -1) &&
         elapsed < events[index + 1].time);
       const view = insideGap ? null : event?.view ?? null;
+      const scene = insideGap ? null : event?.scene ?? null;
+      const size = scene || view;
 
       if (event !== renderedEvent || insideGap !== renderedGap) {
-        section.value.textContent = !insideGap && event?.kind !== "sectionLeft" ? event?.section || "—" : "—";
-        control.value.textContent = !insideGap ? event?.control || "—" : "—";
+        const current = insideGap ? null : event;
+        const action = events[current?.action] ?? null;
+        const ids = scene?.nodes.length ? null : current?.inventory ?? null;
+        const refresh = scene !== renderedScene || ids !== renderedInventory || action !== renderedAction;
+        if (scene !== renderedScene) drawScene(scene);
+        if (ids !== renderedInventory || !renderedEvent) drawInventory(ids);
+        if (refresh || insideGap !== renderedGap) drawCaption(action, insideGap);
+        if (refresh || !renderedEvent || (view !== renderedView && view === action?.geometry)) {
+          drawTarget(action, current);
+        } else if (view !== renderedView) callout.hidden = true;
+        const name = current?.kind === "sectionLeft" ? "" : current?.section;
+        const tab = sections.get(name)?.tab;
+        if (tab !== activeSection) {
+          activeSection?.classList.remove("is-current");
+          activeSection?.removeAttribute("aria-current");
+          activeSection = tab;
+          if (tab) {
+            tab.classList.add("is-current");
+            tab.setAttribute("aria-current", "location");
+            const left = tab.offsetLeft;
+            if (left < navigation.scrollLeft || left + tab.offsetWidth > navigation.scrollLeft + navigation.clientWidth) {
+              navigation.scrollLeft = left - (navigation.clientWidth - tab.offsetWidth) / 2;
+            }
+          }
+        }
+        section.value.textContent = name || "—";
+        control.value.textContent = action?.control || "—";
+        mode.textContent = scene?.nodes.length ? "Recorded layout" : ids?.length ? "Approximate" : "Schematic";
         message.textContent = !events.length ? "No replay data"
           : insideGap ? "Missing events in this interval"
-          : "No pointer sample at this time";
+          : current?.kind === "sectionLeft" ? "Left " + readable(current.section)
+          : name ? readable(name) : "Session replay";
         hint.textContent = !events.length ? "This recording has no displayable events."
           : insideGap ? "Sequence resumes at the next recorded event."
-          : "Play or step through the recording.";
-        viewport.hidden = !view;
-        stageMessage.hidden = Boolean(view);
+          : "No pointer sample at this time";
+        viewport.hidden = !size;
+        pointer.hidden = !view;
+        stageMessage.hidden = Boolean(size);
         renderedEvent = event;
         renderedGap = insideGap;
       }
 
-      if (view !== renderedView || renderedClock < 0) {
-        const geometryText = view ? number.format(view.width) + " × " + number.format(view.height) + " pt" : "—";
-        dimensions.value.textContent = geometryText;
+      if (view !== renderedView || size !== renderedEventSize) {
+        dimensions.value.textContent = size ? number.format(size.width) + " × " + number.format(size.height) + " pt" : "—";
         dimensions.value.title = view
           ? "Pointer at " + number.format(view.x) + ", " + number.format(view.y) + " pt from the upper-left"
           : "";
-        if (view) {
-          viewport.style.setProperty("--mik-aspect", view.ratio);
-          place(pointer, view);
-        }
+        if (size) viewport.style.setProperty("--mik-aspect", size.ratio);
+        if (view) place(pointer, view);
         renderedView = view;
+        renderedEventSize = size;
       }
 
       for (let i = 0; i < rings.length; i++) {
@@ -429,6 +739,12 @@
       if (index !== currentIndex) {
         renderList(index);
         currentIndex = index;
+        const clickIndex = events[index]?.clickIndex ?? -1;
+        const prior = clicks[clickIndex]?.index === index ? clickIndex - 1 : clickIndex;
+        previousClick.disabled = !clicks[prior];
+        nextClick.disabled = !clicks[clickIndex + 1];
+        if (!previousClick.disabled) previousClick.dataset.index = clicks[prior].index;
+        if (!nextClick.disabled) nextClick.dataset.index = clicks[clickIndex + 1].index;
         previousButton.disabled = index <= 0;
         nextButton.disabled = index >= events.length - 1;
       }
@@ -498,10 +814,19 @@
       pause();
       seek(scrubber.valueAsNumber);
     });
-    on(list, "click", event => {
-      const button = event.target.closest("button[data-index]");
-      if (button) goTo(Number(button.dataset.index));
-    });
+    for (const button of [showEvents, showClicks]) {
+      on(button, "click", () => {
+        clicksOnly = button === showClicks;
+        listStart = -1;
+        renderList(currentIndex);
+      });
+    }
+    for (const container of [list, navigation, jumps]) {
+      on(container, "click", event => {
+        const button = event.target.closest("button[data-index]");
+        if (button && !button.disabled) goTo(Number(button.dataset.index));
+      });
+    }
     on(list, "focusin", pause);
     on(doc, "visibilitychange", () => { previousTick = null; });
     on(reducedMotion, "change", () => renderStage(currentIndex));
@@ -527,7 +852,8 @@
     }
     playButton.disabled = scrubber.disabled = speed.disabled = !span;
     drawTimeline();
-    seek(elapsed, events.length ? 0 : -1);
+    const initial = sections.get(events[0]?.section)?.index ?? 0;
+    seek(initial ? events[initial].time : elapsed, events.length ? initial : -1);
 
     const handle = {
       play,
@@ -547,5 +873,10 @@
     return handle;
   }
 
-  window.MIKReplay = { mount };
+  function inspect(entries) {
+    const { events, skipped } = readTrace(entries, 0, null);
+    return { eventCount: events.length, skipped, app: events[0]?.app };
+  }
+
+  window.MIKReplay = { mount, inspect };
 }());

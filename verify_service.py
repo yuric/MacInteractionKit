@@ -40,6 +40,8 @@ class Receiver(BaseHTTPRequestHandler):
             marker = f"original-entry-{origin_attempts + 1}"
         elif auth == success_key and last_event["kind"] == "sectionLeft" and last_event["sequence"] == 44:
             marker = "approved-close"
+        elif auth in visual_keys and last_event["kind"] == "sectionLeft":
+            marker = visual_keys[auth][0]
         elif auth == timing_key and attempts < 4:
             marker = ["timing-entry", "timing-checkpoint", "timing-left", "timing-resumed"][attempts]
 
@@ -73,6 +75,10 @@ success_key = "Bearer mik_" + "b" * 32
 redirect_key = "Bearer mik_" + "c" * 32
 withdrawn_key = "Bearer mik_" + "d" * 32
 timing_key = "Bearer mik_" + "e" * 32
+visual_keys = {
+    "Bearer mik_" + "f" * 32: ("swiftui-visual", "connected.action"),
+    "Bearer mik_" + "g" * 32: ("appkit-visual", "native.save"),
+}
 with TemporaryDirectory(prefix="mik-check-") as marker_dir, \
         ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as first, \
         ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as second:
@@ -97,7 +103,7 @@ assert [item[2] for item in original] == [original_key, original_key, success_ke
 assert [[event["kind"] for event in item[-1]["events"]] for item in original] == [["sectionEntered"]] * 3
 assert len({item[-1]["events"][0]["recording"] for item in original}) == 3
 direct = [item for item in received if item[0] == second.server_port]
-assert {item[2] for item in direct} == {success_key, redirect_key, withdrawn_key, timing_key}
+assert {item[2] for item in direct} == {success_key, redirect_key, withdrawn_key, timing_key, *visual_keys}
 for key in (redirect_key, withdrawn_key):
     assert [[event["kind"] for event in item[-1]["events"]] for item in direct if item[2] == key] == [["sectionEntered"]]
 successful = [item[-1]["events"] for item in direct if item[2] == success_key]
@@ -124,5 +130,21 @@ assert [event["sequence"] for event in timing[:4]] == [1, 2, 3, 1]
 for event in timing[1:3]:
     assert 0 < event["activeMS"] == event["keyWindowMS"]
 assert timing[1]["keyWindowMS"] + timing[2]["keyWindowMS"] < timing[2]["elapsedMS"]
+for key, (test, name) in visual_keys.items():
+    rows = [r for item in direct if item[2] == key for r in item[-1]["events"]]
+    assert [e["sequence"] for e in rows] == list(range(1, len(rows) + 1))
+    assert rows[0]["kind"] == "sectionEntered" and rows[-1]["kind"] == "sectionLeft"
+    assert not any(e["kind"] == "movement" for e in rows)
+    click, = (e for e in rows if e["kind"] == "pointerDown")
+    assert click["control"] == name
+    frames = [e for e in rows if e["kind"] == "layout" and e["sequence"] < click["sequence"]]
+    assert frames and frames[-1]["viewport"] == click["viewport"]
+    target, = (n for n in frames[-1]["nodes"] if n.get("id") == name)
+    x, y, width, height = target["rect"]
+    px, py = click["point"]
+    assert x <= px < x + width and y <= py < y + height
+    if test == "appkit-visual":
+        assert [e["control"] for e in rows if e["kind"] == "outcome"] == ["save.done"]
+    print("PASS.", test, "sent the clicked control at its real viewport position.")
 print(result.stdout.strip())
 print("PASS. Consent, key and host switches, pause, focus timing, retry, cancellation, cookies and redirects.")

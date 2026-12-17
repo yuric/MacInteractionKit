@@ -1,3 +1,4 @@
 <div class="replay" data-player data-previous="{{ previous|default:0 }}"></div>
 {{ events|json_script:"replay-data" }}
+{% if previous_layout %}{{ previous_layout|json_script:"replay-previous-layout" }}{% endif %}
 <noscript>Enable JavaScript to play the event recording.</noscript>

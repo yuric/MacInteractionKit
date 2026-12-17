@@ -23,11 +23,11 @@ public extension View {
     /// sections, and pass paused while a temporary sensitive surface is shown.
     @MainActor
     func macInteractionKit<Section: RawRepresentable & CaseIterable>(
-        _ projectKey: String, section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false,
+        _ projectKey: String, section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
         server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
     ) -> some View where Section.RawValue == String {
         modifier(ConnectedModifier(
-            configuration: enabled ? ConnectedConfiguration(key: projectKey, server: server) : nil,
+            configuration: enabled ? ConnectedConfiguration(key: projectKey, server: server, visualReplay: visualReplay) : nil,
             section: section, enabled: enabled, movement: movement, paused: paused
         ))
     }
@@ -35,21 +35,21 @@ public extension View {
     /// Uses a single fixed section for an app without separately named routes.
     @MainActor
     func macInteractionKit(
-        _ projectKey: String, enabled: Bool, movement: Bool = false, paused: Bool = false,
+        _ projectKey: String, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
         server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
     ) -> some View {
         macInteractionKit(projectKey, section: DefaultSection.app, enabled: enabled,
-                          movement: movement, paused: paused, server: server)
+                          movement: movement, paused: paused, visualReplay: visualReplay, server: server)
     }
 
     /// Uses `MACINTERACTIONKIT_TOKEN` from the launch environment or the host app's
     /// Info.plist. Capture requires consent and a valid token.
     @MainActor
     func macInteractionKit<Section: RawRepresentable & CaseIterable>(
-        section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, server: URL? = nil
+        section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false, server: URL? = nil
     ) -> some View where Section.RawValue == String {
         modifier(ConnectedModifier(
-            configuration: enabled ? ConnectedConfiguration(server: server) : nil,
+            configuration: enabled ? ConnectedConfiguration(server: server, visualReplay: visualReplay) : nil,
             section: section, enabled: enabled, movement: movement, paused: paused
         ))
     }
@@ -57,10 +57,10 @@ public extension View {
     /// Uses the configured token and a single fixed section.
     @MainActor
     func macInteractionKit(
-        enabled: Bool, movement: Bool = false, paused: Bool = false, server: URL? = nil
+        enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false, server: URL? = nil
     ) -> some View {
         macInteractionKit(section: DefaultSection.app, enabled: enabled,
-                          movement: movement, paused: paused, server: server)
+                          movement: movement, paused: paused, visualReplay: visualReplay, server: server)
     }
 }
 
@@ -89,30 +89,29 @@ private struct ConnectedModifier: ViewModifier {
                 guard let configuration, let section else { return }
                 scope?.outcome(name, configuration: configuration, section: section)
             })
-            .backgroundPreferenceValue(ControlKey.self) { ids in
+            .interactionBackground(visual: configuration?.visualReplay == true && section != nil) { ids, frames in
                 ConnectedAttachment(scope: scope, configuration: configuration, section: section,
-                                    catalog: catalog, controls: Array(ids.sorted().prefix(512)),
-                                    movement: movement, paused: paused)
-                    .allowsHitTesting(false).accessibilityHidden(true)
+                                    catalog: catalog, controls: ids, movement: movement, paused: paused,
+                                    frames: frames)
             }
     }
 }
 
 @MainActor
-private final class ConnectedScope {
+final class ConnectedScope {
     @MainActor
     private struct Session {
         let configuration: ConnectedConfiguration
         let recorder: InteractionRecorder
         let delivery: InteractionDelivery
 
-        init(configuration: ConnectedConfiguration) {
+        init(configuration: ConnectedConfiguration, captureArea: InteractionRecorder.CaptureArea) {
             self.configuration = configuration
             let transport = ConnectedTransport(configuration: configuration)
             let sender = HostedBatchSender { try await transport.post($0) }
             let delivery = InteractionDelivery(retryPolicy: .untilCancelled) { await sender.send($0) }
             self.delivery = delivery
-            recorder = InteractionRecorder { [weak delivery] event in
+            recorder = InteractionRecorder(visualReplay: configuration.visualReplay, captureArea: captureArea) { [weak delivery] event in
                 delivery?.enqueue(event)
                 // Connected timing checkpoints share the internal section-exit event shape.
                 if event.kind == .sectionEntered || event.kind == .sectionLeft {
@@ -131,6 +130,16 @@ private final class ConnectedScope {
     private weak var observedWindow: NSWindow?
     private var configuration: ConnectedConfiguration?
     private var session: Session?
+    private let captureArea: InteractionRecorder.CaptureArea
+
+    init(captureArea: InteractionRecorder.CaptureArea = .view) {
+        self.captureArea = captureArea
+    }
+
+    func finish() {
+        session?.recorder.finish()
+        session?.delivery.flush()
+    }
 
     func mount(_ view: AttachmentView) {
         stop()
@@ -143,12 +152,12 @@ private final class ConnectedScope {
     }
 
     func configure(_ view: AttachmentView, configuration: ConnectedConfiguration?, section: String?,
-                   catalog: [String], controls: [String], movement: Bool, paused: Bool) {
+                   catalog: [String], controls: [String], movement: Bool, paused: Bool, frames: [TaggedFrame]) {
         guard attachment === view else { return }
         self.configuration = configuration
         updateSession(window: view.window)
         view.configure(recorder: session?.recorder, section: configuration == nil ? nil : section,
-                       catalog: catalog, controls: controls, movement: movement, paused: paused)
+                       catalog: catalog, controls: controls, movement: movement, paused: paused, frames: frames)
     }
 
     func outcome(_ name: StaticString, configuration: ConnectedConfiguration, section: String) {
@@ -167,7 +176,7 @@ private final class ConnectedScope {
         guard observedWindow !== window || session?.configuration != connectedConfiguration else { return }
         session?.cancel()
         observedWindow = window
-        session = connectedConfiguration.map { Session(configuration: $0) }
+        session = connectedConfiguration.map { Session(configuration: $0, captureArea: captureArea) }
     }
 
     private func stop() {
@@ -189,6 +198,7 @@ private struct ConnectedAttachment: NSViewRepresentable {
     let controls: [String]
     let movement: Bool
     let paused: Bool
+    let frames: [TaggedFrame]
 
     func makeCoordinator() -> ConnectedScope { scope }
 
@@ -200,7 +210,7 @@ private struct ConnectedAttachment: NSViewRepresentable {
 
     func updateNSView(_ view: AttachmentView, context: Context) {
         context.coordinator.configure(view, configuration: configuration, section: section, catalog: catalog,
-                                      controls: controls, movement: movement, paused: paused)
+                                      controls: controls, movement: movement, paused: paused, frames: frames)
     }
 
     static func dismantleNSView(_ view: AttachmentView, coordinator: ConnectedScope) {

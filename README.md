@@ -1,13 +1,13 @@
 # MacInteractionKit
 
-See where people click and how long they spend in each part of your macOS app. Replay clicks and optional pointer paths on a schematic of the window. MacInteractionKit adds opt-in interaction analytics with one SwiftUI modifier. Use the hosted dashboard or run the same MIT-licensed service yourself.
+See where people click and how long they spend in each part of your macOS app. Reconstruct the controls under each click and follow tab changes without saving screenshots or video. MacInteractionKit adds opt-in interaction analytics with one SwiftUI modifier. Use the hosted dashboard or run the same MIT-licensed service yourself.
 
 [Website](https://macinteractionkit.ageoflever.com/) · [Create an account](https://macinteractionkit.ageoflever.com/signup/) · [Live demo with synthetic data](https://macinteractionkit.ageoflever.com/demo/) · [Integration guide](https://macinteractionkit.ageoflever.com/docs/)
 
 [![Swift checks](https://github.com/yuric/MacInteractionKit/actions/workflows/checks.yml/badge.svg)](https://github.com/yuric/MacInteractionKit/actions/workflows/checks.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-<a href="https://macinteractionkit.ageoflever.com/demo/"><img src="Service/docs/replay.webp" width="960" alt="Play a sample editing session with a cursor grid, timeline and individual events"></a>
+<a href="https://macinteractionkit.ageoflever.com/demo/"><img src="Service/docs/replay.webp" width="960" alt="Play a sample editing session with click markers, a timeline and individual events"></a>
 
 ## Start with the hosted service
 
@@ -27,7 +27,7 @@ struct CatalogView: View {
             Text("Catalog")
             Toggle("Share interaction analytics", isOn: $consent)
         }
-        .macInteractionKit("mik_...", enabled: consent)
+        .macInteractionKit("mik_...", enabled: consent, visualReplay: true)
     }
 }
 ```
@@ -36,7 +36,7 @@ Replace `mik_...` with the app’s write-only ingestion key. Run the app, opt in
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.4.0")
+.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.5.0")
 
 // App target dependencies
 .product(name: "MacInteractionKit", package: "MacInteractionKit")
@@ -102,9 +102,34 @@ To update the SDK in Xcode, choose **File → Packages → Update to Latest Pack
 | Sections and time | The SDK records route changes and measures key-window time. The active estimate counts up to 60 seconds after focus, a click, a scroll, or an enabled pointer sample. Change routes or pause the recorder to send completed timing while the app is still open. |
 | Mouse presses | App-local press coordinates and a best-effort accessibility role. Use `.interactionID("task.start")` for a stable control name. |
 | Pointer paths | Off by default. Enable with `movement: true` on approved surfaces to sample app-local moves and drags at up to 10 Hz. |
+| Visual layout | Off by default. SDK 1.5.0 can send a bounded snapshot of generic control roles and whole-point rectangles in the app window. It sends snapshots on layout changes, not pixels or video. |
 | Outcomes | Report a result your app knows happened, such as a successful save. |
 
-The recorder observes the attached view region in an app-owned window. It skips attached sheets and does not collect typed keys, accessibility labels or values, screen pixels, or input from other apps. Connected sessions send incremental timing every 30 seconds while focused, on focus loss and when leaving a section. A closing window or terminated process can lose unsent events. Use static route and control IDs, and keep user content out of them. Use `paused: true` while a sensitive view is visible. Pass `enabled: false` when consent is withdrawn to stop recording and discard unsent events.
+The recorder observes its attached geometrical scope in an app-owned window and does not collect typed keys, accessibility labels or values, screen pixels, or input from other apps. For SwiftUI, unrelated overlays wholly inside the hosting view’s area may contribute control rectangles. Approve the entire scope. Connected sessions send incremental timing every 30 seconds while focused, on focus loss and when leaving a section. A closing window or terminated process can lose unsent events. Use static route and control IDs, and keep user content out of them. Use `paused: true` while a sensitive view is visible. Pass `enabled: false` when consent is withdrawn to stop recording and discard unsent events.
+
+### Optional visual playback (SDK 1.5.0)
+
+Visual playback adds generic geometry for standard controls in the app’s own window. Each bounded snapshot has schema `1`, a `kind` of `layout`, a required viewport `[width, height]`, and nodes such as `[{"role":"AXButton","rect":[x,y,width,height],"id":"task.add"}]`. Rectangles use whole points. The optional static `id` comes from `.interactionID`; unnamed controls use placeholders. An empty node list clears the displayed layout. Snapshots are bounded to 128 controls and sent when layout changes. No accessibility text, labels or values are collected. Custom canvases need explicit hints.
+
+Existing integrations remain nonvisual until you explicitly enable this feature. Upgrade the collector to 1.5.0 first because older collectors reject layout events. With a route, opt in on the modifier:
+
+```swift
+.macInteractionKit(section: section, enabled: sharing, movement: true,
+                   paused: sensitive, visualReplay: true)
+```
+
+Without a route, use `.macInteractionKit(enabled: sharing, visualReplay: true)`. For a raw recorder, use `InteractionRecorder(app: "sample", captureArea: .windowContent, checkpointInterval: .seconds(5), visualReplay: true) { event in ... }`. Visual playback does not require macOS screen-recording permission or a mandatory external paid service. Layout events use storage and bandwidth, so account for them within your service capacity. Keep sensitive views paused, explain the capture to users, and obtain appropriate permission. Older recordings retain their section and click narrative, while the exact UI cannot be recovered. Layout geometry does not guarantee capture of every control and does not reliably reveal control outcomes.
+
+For AppKit, retain one `MacInteractionWindow` per approved window and update it when consent or eligibility changes:
+
+```swift
+let recorder = MacInteractionWindow(window, projectKey: "mik_...", enabled: sharing,
+                                    paused: sensitive, visualReplay: true)
+recorder?.identify(addButton, as: "task.add")
+recorder?.update(section: "library", enabled: sharing, paused: sensitive)
+```
+
+The recorder covers the window content area. Approve that entire area, including overlays within it. See [MacInteractionWindow.swift](Sources/MacInteractionKit/MacInteractionWindow.swift) for the API.
 
 The dashboard lists exact active and focused milliseconds for each section. Focused time includes idle time in the frontmost key window. Active time stops accruing after a minute without eligible pointer activity. The next click or other eligible activity restarts it.
 
@@ -131,7 +156,7 @@ For a custom session gate with the hosted endpoint, use one `HostedBatchSender` 
 
 By default a recorder captures only the intersection of the visible area and the attached view's bounds. For an approved window root, `InteractionRecorder(app: "myApp", captureArea: .windowContent, checkpointInterval: .seconds(5))` measures clicks in the entire content view and sends incremental focus deltas to your callback. Enable this only when all visible content is eligible. The hosted sender encodes these deltas as `sectionTime` without adding visits.
 
-Open [TraceViewer.html](Examples/TraceViewer.html) from a local checkout and load [sample-events.ndjson](sample-events.ndjson). The trace stays in the browser tab. The viewer draws pointer paths and presses on a schematic viewport using the recorded coordinates.
+Keep the checkout together so the offline viewer can load its local player assets. Open [TraceViewer.html](Examples/TraceViewer.html) and load [sample-events.ndjson](sample-events.ndjson). The trace stays in the browser tab. The viewer draws pointer paths and presses using recorded coordinates. With layout events, it can also show the recorded generic control geometry.
 
 <details>
 <summary>Recorder and delivery details</summary>
@@ -153,6 +178,8 @@ swift test
 python3 verify.py
 python3 verify_service.py
 ```
+
+With Node.js, Playwright and Chromium available, run `node --test Tests/Replay.cjs Tests/OfflineReplay.cjs` for the hosted and offline players.
 
 Run `swift run CaptureCheck` to print synthetic events. Run `swift run --package-path Examples/OtherApp OtherApp` to try a standalone app that prints recording events to its console.
 

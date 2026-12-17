@@ -3,427 +3,141 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>MacInteractionKit Schematic Replay</title>
+<!-- Refresh the CSP hashes when editing either inline block. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-E7+guALuzr8uArQtLbqeSV8IXd8f1b4VEED73UZpsKc='; style-src 'self' 'sha256-znRDl22RzznRpLa7AFnOzkQi+JODoI7oJdPsII/NbqU='; base-uri 'none'; form-action 'none'">
+<title>MacInteractionKit Session Replay</title>
+<link rel="stylesheet" href="../Service/static/kit/replay.css">
 <style>
   :root {
-    color-scheme: light;
+    color-scheme: dark;
     font: 100%/1.5 system-ui, sans-serif;
-    color: #232940;
-    background: #f4f4fa;
-    --muted: #565d75;
-    --border: #d9dbea;
-    --accent: #5543a7;
-    --press: #a13f21;
-    --gap: #536079;
+    color: #eff0fa;
+    background: #0c0d14;
+    --muted: #b3b5ca;
+    --surface: #151722;
+    --border: #2c2e41;
+    --accent: #b4b0ff;
   }
   * { box-sizing: border-box; }
-  body { margin: 0 auto; max-width: 72rem; padding: 2.5rem clamp(1rem, 4vw, 3rem); }
+  body { margin: 0 auto; max-width: 80rem; padding: 2.5rem clamp(1rem, 4vw, 3rem); }
   h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 2.9rem); line-height: 1.1; letter-spacing: -.035em; }
-  h2 { margin: 0; font-size: 1rem; }
   p { margin: .5rem 0; }
-  header p, .muted { color: var(--muted); }
+  header p, #notice { color: var(--muted); }
   .product { color: var(--accent); font-size: .85rem; font-weight: 750; margin: 0 0 .6rem; }
-  .card { background: white; border: 1px solid var(--border); border-radius: 1rem; padding: 1rem; min-width: 0; }
-  .loader { margin: 1.4rem 0 .9rem; display: flex; align-items: start; flex-wrap: wrap; gap: 1rem 1.25rem; }
-  .loader label { display: grid; flex: 0 1 22rem; min-width: 0; gap: .25rem; }
-  .loader input { max-width: 100%; }
-  .loader p { flex: 1 1 16rem; margin: .15rem 0 0; font-size: .86rem; overflow-wrap: anywhere; }
-  .loader [data-error="true"] { color: #9c2c21; }
-  .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .9rem; }
-  .card-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; }
-  #section { overflow-wrap: anywhere; color: var(--accent); font-weight: 700; }
-  .stage {
-    margin: .75rem 0 .5rem; min-height: 15rem; padding: 1.25rem;
-    display: grid; place-items: center; overflow: hidden; border-radius: .65rem;
-    background: #edecf7; color: var(--muted); text-align: center;
+  .loader {
+    margin: 1.4rem 0 1rem; display: flex; align-items: start; flex-wrap: wrap;
+    gap: .85rem 1.25rem; padding: 1rem; border: 1px solid var(--border);
+    border-radius: 1rem; background: var(--surface);
   }
-  #viewport {
-    position: relative; width: min(100%, calc(18rem * var(--ratio, 1)));
-    aspect-ratio: var(--ratio, 1); outline: 1px solid #8886a6; background-color: #fff;
-    background-image: linear-gradient(#e9e8f4 1px, transparent 1px), linear-gradient(90deg, #e9e8f4 1px, transparent 1px);
-    background-size: 10% 10%;
+  .loader label { display: grid; flex: 1 1 16rem; min-width: 0; gap: .3rem; font-size: .9rem; font-weight: 650; }
+  .loader input, .loader select { width: 100%; min-width: 0; font: inherit; }
+  .loader select, .loader input::file-selector-button {
+    padding: .45em .65em; border: 1px solid #51536c; border-radius: .4rem;
+    color: inherit; background: #202232;
   }
-  #viewport > svg, #points { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  #trail { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; fill: none; }
-  .dot { position: absolute; width: .6rem; height: .6rem; border-radius: 50%; transform: translate(-50%, -50%); background: var(--accent); box-shadow: 0 0 0 2px white; }
-  .dot.press { width: 1.15rem; height: 1.15rem; border: 2px solid var(--press); background: #fff7f2; }
-  #geometry { min-height: 1.5em; font-size: .86rem; }
-  .playback { border-top: 1px solid var(--border); margin-top: .75rem; padding-top: .75rem; }
-  .controls, .key { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; }
-  label { font-weight: 650; font-size: .9rem; }
-  button, select, input { font: inherit; }
-  button, select, input::file-selector-button { padding: .4em .65em; border-radius: .4rem; border: 1px solid #9f9db9; background: white; color: inherit; }
-  button { min-width: 4.8rem; color: white; background: var(--accent); border-color: var(--accent); }
-  button:disabled, select:disabled { opacity: .65; }
-  select { max-width: 100%; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  #clock { margin-left: auto; font-size: .85rem; font-variant-numeric: tabular-nums; }
-  .timeline-label { display: block; margin-top: .8rem; }
-  #markers { width: 100%; height: .8rem; overflow: visible; display: block; margin-top: .25rem; }
-  #markers path { stroke-width: 2; vector-effect: non-scaling-stroke; }
-  #sectionMarks { stroke: var(--accent); }
-  #pressMarks { stroke: var(--press); }
-  #gapMarks { stroke: var(--gap); stroke-dasharray: 2 2; }
-  #scrubber { width: 100%; margin: .18rem 0; accent-color: var(--accent); }
-  .key { list-style: none; margin: .5rem 0 0; padding: 0; color: var(--muted); font-size: .78rem; }
-  .key li::before { display: inline-block; content: ""; width: .12rem; height: .7rem; margin-right: .36rem; background: var(--accent); vertical-align: -.07rem; }
-  .key .press-key::before { background: var(--press); }
-  .key .gap-key::before { background: repeating-linear-gradient(var(--gap) 0 2px, transparent 2px 4px); }
-  #summary, #recent { font-size: .86rem; overflow-wrap: anywhere; }
-  #recent { list-style: none; padding: 0; margin: .65rem 0 0; }
-  #recent li { border-top: 1px solid var(--border); padding: .48rem 0; }
-  #recent .event-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 .35rem; }
-  #recent time { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .loader input::file-selector-button { margin-inline-end: .65em; cursor: pointer; }
+  .loader select:disabled { opacity: .65; }
+  .loader :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #notice { flex: 1 0 100%; margin: 0; font-size: .86rem; overflow-wrap: anywhere; }
+  #notice[data-error="true"] { color: #ffa99d; }
+  #empty {
+    margin: 0; min-height: 12rem; display: grid; place-items: center;
+    border: 1px solid var(--border); border-radius: 1rem; color: var(--muted);
+  }
   [hidden] { display: none !important; }
-  @media (max-width: 48rem) { .grid { grid-template-columns: 1fr; } }
 </style>
+<script defer src="../Service/static/kit/replay.js"></script>
 </head>
 <body>
 <header>
   <p class="product">MacInteractionKit</p>
-  <h1>Schematic replay</h1>
-  <p>Explore recorded pointer samples, presses and section changes in recorded time. Files stay in this browser tab.</p>
+  <h1>Session replay</h1>
+  <p>Explore recorded control layouts, pointer presses and section changes. Files stay in this browser tab.</p>
 </header>
 
-<div class="loader card">
+<div class="loader">
   <label for="file">Trace file
     <input id="file" type="file" accept=".ndjson,.jsonl,.json,application/json,application/x-ndjson">
   </label>
   <label for="recording">Recording
     <select id="recording" disabled><option value="">No recordings loaded</option></select>
   </label>
-  <p id="notice" class="muted" role="status">Choose sample-events.ndjson or a JSON event array. An object with an events array also works.</p>
+  <p id="notice" role="status">Open sample-events.ndjson or a JSON file with recorded events.</p>
 </div>
 
-<main class="grid">
-  <section class="card" aria-labelledby="stageTitle">
-    <div class="card-heading">
-      <h2 id="stageTitle">Recorded viewport</h2>
-      <span id="section">No section selected</span>
-    </div>
-    <div class="stage" aria-hidden="true">
-      <p id="empty">No pointer geometry at this time</p>
-      <div id="viewport" hidden>
-        <svg viewBox="0 0 1000 1000" preserveAspectRatio="none"><path id="trail"></path></svg>
-        <div id="points"></div>
-      </div>
-    </div>
-    <p id="geometry" class="muted">Coordinates are in points from the viewport’s upper-left corner.</p>
-    <div class="playback">
-      <div class="controls">
-        <button id="play" type="button" disabled>Play</button>
-        <label for="speed">Speed</label>
-        <select id="speed">
-          <option value=".25">0.25×</option>
-          <option value=".5">0.5×</option>
-          <option value="1" selected>1×</option>
-          <option value="2">2×</option>
-          <option value="4">4×</option>
-        </select>
-        <span id="clock">0.000 s / 0.000 s</span>
-      </div>
-      <label class="timeline-label" for="scrubber">Elapsed time</label>
-      <svg id="markers" viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true">
-        <path id="sectionMarks"></path><path id="pressMarks"></path><path id="gapMarks"></path>
-      </svg>
-      <input id="scrubber" type="range" min="0" max="1" step="1" value="0" aria-valuetext="0.000 s" disabled>
-      <ul class="key"><li>Section change</li><li class="press-key">Pointer press</li><li class="gap-key">Sequence gap</li></ul>
-    </div>
-  </section>
-
-  <section class="card" aria-labelledby="recentTitle">
-    <h2 id="recentTitle">Recent events</h2>
-    <p id="summary" class="muted">Events appear as you play or scrub.</p>
-    <ol id="recent" reversed></ol>
-  </section>
+<main>
+  <p id="empty">No recording loaded</p>
+  <div id="player" hidden></div>
 </main>
 
 <script>
   "use strict";
 
-  const element = id => document.getElementById(id);
-  const file = element("file");
-  const recording = element("recording");
-  const notice = element("notice");
-  const play = element("play");
-  const speed = element("speed");
-  const scrubber = element("scrubber");
-  const viewport = element("viewport");
-  const points = element("points");
-  const trail = element("trail");
-  const recent = element("recent");
-  const summary = element("summary");
+  const file = document.getElementById("file");
+  const recording = document.getElementById("recording");
+  const notice = document.getElementById("notice");
+  const empty = document.getElementById("empty");
+  const player = document.getElementById("player");
   const maxBytes = 10 * 1024 * 1024;
   const maxEvents = 50000;
-  const labels = new Map([
-    ["sectionEntered", "Entered section"], ["sectionLeft", "Left section"], ["sectionTime", "Time in section"],
-    ["controlsChanged", "Controls changed"], ["pointerDown", "Pointer press"],
-    ["movement", "Pointer sample"], ["outcome", "Outcome"]
-  ]);
 
   let recordings = [];
-  let events = [];
-  let duration = 0;
-  let elapsed = 0;
-  let frame = null;
-  let previousTick = null;
-  let renderedIndex = -2;
+  let replay;
   let loadCount = 0;
 
-  const seconds = milliseconds => (milliseconds / 1000).toFixed(3) + " s";
-  const label = value => typeof value === "string" ? value.slice(0, 100) : "";
-  const pair = value => Array.isArray(value) && value.length === 2 && value.every(Number.isFinite);
-  const integerAtLeast = (value, minimum) => Number.isSafeInteger(value) && value >= minimum;
-  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
-  function normalize(raw) {
-    if (!raw || raw.schema !== 1 || !labels.has(raw.kind) || !label(raw.recording) ||
-        !label(raw.section) || !integerAtLeast(raw.elapsedMS, 0) ||
-        !integerAtLeast(raw.sequence, 1)) {
-      return null;
-    }
-
-    const pointer = raw.kind === "pointerDown" || raw.kind === "movement";
-    let geometry = null;
-    if (pointer && pair(raw.viewport) && pair(raw.point)) {
-      const [width, height] = raw.viewport;
-      const [x, y] = raw.point;
-      // The recorder rounds pointer coordinates but preserves fractional viewport sizes.
-      if (width > 0 && height > 0 && x >= 0 && y >= 0 && x <= width + 0.5 && y <= height + 0.5 &&
-          Number.isFinite(width / height) && width / height > 0) {
-        geometry = { width, height, x, y };
-      }
-    }
-    return {
-      id: raw.recording, time: raw.elapsedMS, sequence: raw.sequence,
-      kind: raw.kind, section: label(raw.section), control: label(raw.control),
-      app: label(raw.app), build: label(raw.build), geometry
-    };
-  }
-
-  function parseTrace(source) {
+  function parseEntries(source) {
+    const contents = source.replace(/^\uFEFF/, "");
     let entries;
     try {
-      const parsed = JSON.parse(source);
+      const parsed = JSON.parse(contents);
       entries = Array.isArray(parsed) ? parsed : parsed?.events;
     } catch {
-      // Try line-delimited JSON when the file is not a single JSON value.
+      // A line-delimited trace has multiple top-level JSON values.
     }
-    if (!Array.isArray(entries)) {
-      entries = source.split(/\r?\n/).filter(line => line.trim());
+    if (Array.isArray(entries)) {
       if (entries.length > maxEvents) throw Error("The file exceeds 50,000 events.");
-      entries = entries.map(line => {
-        try { return JSON.parse(line); } catch { return null; }
-      });
+      return entries;
     }
-    if (entries.length > maxEvents) throw Error("The file exceeds 50,000 events.");
 
+    const lines = contents.split(/\r?\n/).filter(line => line.trim());
+    if (lines.length > maxEvents) throw Error("The file exceeds 50,000 events.");
+    return lines.map(line => {
+      try { return JSON.parse(line); } catch { return null; }
+    });
+  }
+
+  function readRecordings(entries) {
     const groups = new Map();
     let skipped = 0;
     for (const entry of entries) {
-      const event = normalize(entry);
-      if (!event) {
+      const id = entry?.recording;
+      if (typeof id !== "string" || !id) {
         skipped++;
         continue;
       }
-      if (!groups.has(event.id)) groups.set(event.id, []);
-      groups.get(event.id).push(event);
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
     }
 
     const result = [];
-    for (const [id, group] of groups) {
-      const ordered = group.sort((a, b) => a.sequence - b.sequence);
-      const valid = [];
-      let sequence = 0;
-      let time = 0;
-      let missing = 0;
-      let contextStart = 0;
-      let previousSection = "";
-      let lastGeometry = null;
-      for (const event of ordered) {
-        if (event.sequence <= sequence || event.time < time) {
-          skipped++;
-          continue;
-        }
-        event.gap = event.sequence - sequence - 1;
-        missing += event.gap;
-        if (event.gap || event.kind === "sectionEntered" || event.kind === "sectionLeft" ||
-            event.section !== previousSection ||
-            ((event.kind === "pointerDown" || event.kind === "movement") && !event.geometry) ||
-            (event.geometry && lastGeometry &&
-             (event.geometry.width !== lastGeometry.width || event.geometry.height !== lastGeometry.height))) {
-          contextStart = valid.length;
-          lastGeometry = null;
-        }
-        if (event.geometry) lastGeometry = event.geometry;
-        event.contextStart = contextStart;
-        event.view = lastGeometry;
-        valid.push(event);
-        sequence = event.sequence;
-        time = event.time;
-        previousSection = event.section;
-      }
-      result.push({ id, events: valid, missing });
+    for (const [id, events] of groups) {
+      const details = window.MIKReplay.inspect(events);
+      skipped += details.skipped;
+      if (details.eventCount) result.push({ id, events, app: details.app });
     }
     if (!result.length) throw Error("No valid schema 1 events were found.");
     return { result, skipped };
   }
 
-  function stop() {
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = null;
-    previousTick = null;
-    play.textContent = "Play";
+  function selectRecording(group) {
+    replay?.destroy();
+    replay = null;
+    player.hidden = !group;
+    empty.hidden = Boolean(group);
+    if (group) replay = window.MIKReplay.mount(player, group.events);
   }
 
-  function selectRecording(index) {
-    stop();
-    const group = recordings[index];
-    events = group?.events ?? [];
-    duration = events.at(-1)?.time ?? 0;
-    const first = events[0];
-    const details = [first?.app, first?.build].filter(Boolean).join(" · ");
-    if (group) {
-      const count = events.length + (events.length === 1 ? " event" : " events");
-      const gaps = group.missing + (group.missing === 1 ? " missing sequence position" : " missing sequence positions");
-      summary.textContent = [details, count, gaps].filter(Boolean).join(" · ");
-    } else {
-      summary.textContent = "Events appear as you play or scrub.";
-    }
-    scrubber.max = Math.max(duration, 1);
-    play.disabled = scrubber.disabled = !duration;
-
-    const sectionMarks = [];
-    const pressMarks = [];
-    const gapMarks = [];
-    for (const event of events) {
-      const x = duration ? (1000 * event.time / duration).toFixed(2) : 0;
-      if (event.kind === "sectionEntered" || event.kind === "sectionLeft") sectionMarks.push("M" + x + " 0v5");
-      if (event.kind === "pointerDown") pressMarks.push("M" + x + " 7v5");
-      if (event.gap) gapMarks.push("M" + x + " 0v12");
-    }
-    element("sectionMarks").setAttribute("d", sectionMarks.join(" "));
-    element("pressMarks").setAttribute("d", pressMarks.join(" "));
-    element("gapMarks").setAttribute("d", gapMarks.join(" "));
-    renderedIndex = -2;
-    seek(0);
-  }
-
-  function lastAt(time) {
-    let low = 0;
-    let high = events.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (events[middle].time <= time) low = middle + 1;
-      else high = middle;
-    }
-    return low - 1;
-  }
-
-  function coordinates(geometry) {
-    return number.format(geometry.x) + ", " + number.format(geometry.y) + " pt";
-  }
-
-  function renderEvents(index) {
-    const current = events[index];
-    element("section").textContent = current && current.kind !== "sectionLeft" ? current.section : "No section selected";
-    const rows = [];
-    for (let i = index; i >= Math.max(0, index - 7); i--) {
-      const event = events[i];
-      const row = document.createElement("li");
-      const heading = document.createElement("div");
-      heading.className = "event-heading";
-      const name = document.createElement("strong");
-      name.textContent = labels.get(event.kind);
-      const time = document.createElement("time");
-      time.textContent = seconds(event.time);
-      time.dateTime = "PT" + (event.time / 1000) + "S";
-      const details = document.createElement("div");
-      details.className = "muted";
-      details.textContent = [event.section, event.control,
-        event.geometry && coordinates(event.geometry),
-        event.gap && (event.gap + " missing before #" + event.sequence)
-      ].filter(Boolean).join(" · ");
-      heading.append(name, time);
-      row.append(heading, details);
-      rows.push(row);
-    }
-    recent.replaceChildren(...rows);
-  }
-
-  function addPoint(target, geometry, press) {
-    const dot = document.createElement("span");
-    dot.className = press ? "dot press" : "dot";
-    dot.style.left = 100 * Math.min(geometry.x / geometry.width, 1) + "%";
-    dot.style.top = 100 * Math.min(geometry.y / geometry.height, 1) + "%";
-    target.append(dot);
-  }
-
-  function renderViewport(index) {
-    const current = events[index];
-    const view = current?.view;
-    viewport.hidden = !view;
-    element("empty").hidden = Boolean(view);
-    const description = view
-      ? number.format(view.width) + " × " + number.format(view.height) + " pt viewport · Pointer at " + coordinates(view)
-      : "Coordinates are in points from the viewport’s upper-left corner.";
-    if (element("geometry").textContent !== description) element("geometry").textContent = description;
-    if (!view) return;
-    viewport.style.setProperty("--ratio", view.width + " / " + view.height);
-
-    const path = [];
-    const dots = document.createDocumentFragment();
-    addPoint(dots, view, false);
-    let previous = null;
-    for (let i = Math.max(current.contextStart, index - 120); i <= index; i++) {
-      const event = events[i];
-      if (!event.geometry || elapsed - event.time > 1200) continue;
-      const { x, y, width, height } = event.geometry;
-      const command = previous !== null && event.time - previous <= 350 ? "L" : "M";
-      path.push(command + (1000 * Math.min(x / width, 1)).toFixed(2) + " " + (1000 * Math.min(y / height, 1)).toFixed(2));
-      previous = event.time;
-      if (event.kind === "pointerDown" && elapsed - event.time <= 500) addPoint(dots, event.geometry, true);
-    }
-    trail.setAttribute("d", path.join(" "));
-    points.replaceChildren(dots);
-  }
-
-  function seek(time) {
-    elapsed = Math.max(0, Math.min(time, duration));
-    const display = seconds(Math.floor(elapsed));
-    scrubber.value = Math.floor(elapsed);
-    scrubber.setAttribute("aria-valuetext", display);
-    element("clock").textContent = display + " / " + seconds(duration);
-    const index = lastAt(elapsed);
-    if (index !== renderedIndex) {
-      renderEvents(index);
-      renderedIndex = index;
-    }
-    renderViewport(index);
-  }
-
-  function tick(now) {
-    if (previousTick !== null) seek(elapsed + (now - previousTick) * Number(speed.value));
-    previousTick = now;
-    if (elapsed >= duration) stop();
-    else frame = requestAnimationFrame(tick);
-  }
-
-  play.addEventListener("click", () => {
-    if (frame !== null) {
-      stop();
-      return;
-    }
-    if (elapsed >= duration) seek(0);
-    play.textContent = "Pause";
-    frame = requestAnimationFrame(tick);
-  });
-  scrubber.addEventListener("input", () => {
-    stop();
-    seek(Number(scrubber.value));
-  });
-  recording.addEventListener("change", () => selectRecording(Number(recording.value)));
+  recording.addEventListener("change", () => selectRecording(recordings[Number(recording.value)]));
 
   file.addEventListener("change", async () => {
     const selected = file.files[0];
@@ -432,23 +146,24 @@
     recordings = [];
     recording.replaceChildren(new Option("No recordings loaded", ""));
     recording.disabled = true;
-    selectRecording(-1);
+    selectRecording(null);
     notice.dataset.error = "false";
     notice.textContent = "Reading trace…";
     try {
       if (selected.size > maxBytes) throw Error("The file exceeds 10 MiB.");
+      if (!window.MIKReplay) throw Error("The replay player could not load. Open this viewer from the project checkout.");
       const contents = await selected.text();
       if (request !== loadCount) return;
-      const { result, skipped } = parseTrace(contents);
+      const { result, skipped } = readRecordings(parseEntries(contents));
       recordings = result;
       const options = document.createDocumentFragment();
       recordings.forEach((group, index) => {
-        const name = group.events[0]?.app || "Recording";
-        options.append(new Option(name + " · " + (index + 1) + " · " + label(group.id).slice(0, 12), index));
+        const name = group.app || "Recording";
+        options.append(new Option(name + " · " + (index + 1) + " · " + group.id.slice(0, 12), index));
       });
       recording.replaceChildren(options);
       recording.disabled = false;
-      selectRecording(0);
+      selectRecording(recordings[0]);
       const count = recordings.length;
       notice.textContent = "Loaded " + count + (count === 1 ? " recording." : " recordings.") +
         (skipped ? " Skipped invalid or duplicate entries (" + skipped + ")." : "");

@@ -5,7 +5,7 @@
   {% if demo %}<small>Demo · Synthetic data</small>{% else %}<a href="{% url 'export' project.pk %}?recording={{ recording }}">Export recording ↓</a>{% endif %}</div>
   <h1>Session {{ recording|stringformat:"s"|slice:":8" }}</h1><p>Build {{ build }} · {{ size }} events{% if page.has_other_pages %} on this page · {{ page.paginator.count }} total{% endif %}</p>
   {% include 'player.html' %}{% include 'pages.html' %}
-  <p class="hint">The grid shows the recorded viewport. Playback uses app-local coordinates and timing. Movement appears only if enabled during capture.</p>
+  <p class="hint">Recorded layouts show control positions and types. The approximate view lists declared controls separately from pointer coordinates. Section times add up the active time reported on this page.</p>
   {% if not demo %}<details class="panel"><summary>Delete recording</summary>
   <form action="{% url 'delete_recording' project.pk recording %}" method="post">{% csrf_token %}<p>Delete this session and all its events permanently?</p><button class="btn danger">Delete recording now</button></form></details>{% endif %}
 </section>{% endblock %}

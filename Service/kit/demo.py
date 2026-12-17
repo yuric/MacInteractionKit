@@ -28,9 +28,31 @@ def trace(index):
 
     for step, section in enumerate(routes):
         start = t
-        target = ("photo.open", "edit.exposure", "export.png")[step]
-        add("sectionEntered", controls=[target], **({"catalog": list(routes)} if not step else {}))
-        for destination in ((246 + step * 168, 260 + index % 7 * 9), (760 - step * 69, 390 - step * 75)):
+        # The public synthetic session follows the same layout contract as a Mac.
+        # Use the center of each displayed control as the next pointer destination.
+        targets = (("open.photo", "tab.Editor"), ("edit.exposure", "tab.Export"),
+                   ("export.quality", "export.PNG"))[step]
+        sidebar = [dict(id="tab." + route, role="AXTab", rect=[25, 49 + 56 * i, 166, 43])
+                   for i, route in enumerate(routes)]
+        content = (
+            [dict(id=name, role="AXButton", rect=[235 + 224 * (i % 3), 102 + 207 * (i // 3), 204, 179])
+             for i, name in enumerate(("open.photo", "select.photo", "favorite.photo",
+                                       "recent.photos", "archive.photo", "import.photo"))],
+            [dict(id="edit." + name, role="AXSlider", rect=[270, 116 + n * 82, 565, 54])
+             for n, name in enumerate(("brightness", "contrast", "exposure", "shadows"))],
+            [dict(id="export.format", role="AXPopUpButton", rect=[270, 102, 560, 58]),
+             dict(id="export.quality", role="AXSlider", rect=[270, 187, 560, 58]),
+             dict(id="export.metadata", role="AXCheckBox", rect=[270, 272, 560, 58]),
+             dict(id="export.PNG", role="AXButton", rect=[593, 401, 237, 63])],
+        )[step]
+        nodes = sidebar + content
+        add("sectionEntered", controls=[node["id"] for node in nodes],
+            **({"catalog": list(routes)} if not step else {}))
+        add("layout", viewport=[960, 540], nodes=nodes)
+        for target in targets:
+            node = next(n for n in nodes if n["id"] == target)
+            left, top, width, height = node["rect"]
+            destination = (left + width // 2, top + height // 2)
             ox, oy = x, y
             for frame in range(1, 16):
                 progress = frame / 15
@@ -40,7 +62,7 @@ def trace(index):
                 t += 100 + (index % 3) * 9
                 add("movement", point=[x, y], viewport=[960, 540])
             t += 90
-            add("pointerDown", point=[x, y], viewport=[960, 540], button=0, control=target, role="AXButton")
+            add("pointerDown", point=[x, y], viewport=[960, 540], button=0, control=target, role=node["role"])
             t += 450 + (index + step) % 11 * 110
         if step == 2:
             add("outcome", control="export.failed" if index % 9 == 2 else "export.saved")

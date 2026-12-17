@@ -20,10 +20,14 @@
 // Attach to an existing root view.
 .macInteractionKit(
     "mik_...", section: route, enabled: consent,
-    movement: includePointerPaths, paused: isSensitive{% if not hosted %},
+    movement: includePointerPaths, paused: isSensitive, visualReplay: true{% if not hosted %},
     server: URL(string: "{{ site }}")!{% endif %}
 )</pre></div>
 <p>Unnamed clicks have coordinates and sometimes a role. Use <code>.interactionID("export.png")</code> on a button to group clicks under a stable name. Use the outcome inside a descendant view after a result is known.</p>
+<h3>Optional visual playback with SDK 1.5.0</h3>
+<p>Upgrade the collector to 1.5.0 before enabling this option because older collectors reject layout events. Existing integrations remain nonvisual until explicitly enabled. Add <code>visualReplay: true</code> to the modifier or raw recorder. With a route, for example, use <code>.macInteractionKit(section: section, enabled: sharing, movement: true, paused: sensitive, visualReplay: true)</code>. Without a route, use <code>.macInteractionKit(enabled: sharing, visualReplay: true)</code>.</p>
+<p>The player can show generic roles and whole-point rectangles for standard controls discovered in the app’s own window. A SwiftUI view is a geometrical scope in its hosting view, so unrelated overlays wholly inside that area may contribute control rectangles. Approve the entire scope. Each schema 1 <code>layout</code> snapshot includes a viewport <code>[width, height]</code> and nodes such as <code>[{"role":"AXButton","rect":[x,y,width,height],"id":"task.add"}]</code>. IDs are optional static values from <code>.interactionID</code>; unnamed controls use placeholders. Snapshots are bounded to 128 controls, update on layout changes, and an empty node list clears the layout. No pixels, video, accessibility text, labels or values are collected. Custom canvases need explicit hints.</p>
+<p>Visual playback does not require macOS screen-recording permission or a mandatory external paid service. Layout events use storage and bandwidth. Keep sensitive views paused, disclose the capture and get appropriate permission. Older recordings retain their section and click narrative, while exact UI cannot be recovered. Capture is not guaranteed for every control and geometry does not reliably reveal outcomes.</p>
 <div class="source"><pre>@Environment(\.macInteractionOutcome) private var outcome
 
 // After the export succeeds

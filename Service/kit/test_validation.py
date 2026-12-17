@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import unittest
 
-from .validation import BatchTooLarge, InvalidBatch, MAX_BYTES, MAX_EVENTS, parse_batch
+from .validation import BatchTooLarge, InvalidBatch, MAX_BYTES, MAX_EVENTS, MAX_LAYOUT_NODES, parse_batch
 
 
 RECORDING = "3356473A-A765-42DE-8294-71BA433C2A5B"
@@ -26,6 +26,12 @@ def interaction(**fields):
 
 def batch(*events):
     return json.dumps({"events": events}).encode("utf-8")
+
+
+def layout():
+    event = interaction(kind="layout", viewport=[640, 480], nodes=[])
+    del event["control"]
+    return event
 
 
 class ParseBatchTests(unittest.TestCase):
@@ -128,7 +134,7 @@ class ParseBatchTests(unittest.TestCase):
         self.assertEqual(len(parse_batch(batch(click))), 1)
         for field, values in {
             "button": [True, -1, 0.0, MAX_SAFE_INTEGER + 1],
-            "role": [None, [], "AXTextField", "axButton", "Unlisted role"],
+            "role": [None, [], "AXTextField", "axButton", "Unlisted role", "control"],
         }.items():
             for value in values:
                 with self.subTest(field=field, value=value), self.assertRaises(InvalidBatch):
@@ -149,6 +155,60 @@ class ParseBatchTests(unittest.TestCase):
                     parse_batch(batch({**move, field: value}))
         with self.assertRaises(InvalidBatch):
             parse_batch(batch(move).replace(b"640", b"1e999"))
+
+    def test_layout_preserves_drawing_order_and_accepts_zero_or_maximum_nodes(self):
+        entry = layout()
+        nodes = [
+            {"role": "AXSlider", "id": "slider." + "a" * 57, "rect": [1, 0, 99_999, 1]},
+            {"role": "control", "rect": [0, 0, 100_000, 100_000]},
+        ] * (MAX_LAYOUT_NODES // 2)
+        populated = {**entry, "sequence": 2, "viewport": [100_000, 100_000], "nodes": nodes}
+        self.assertEqual(parse_batch(batch(entry, populated)),
+                         [{**event, "recording": RECORDING.lower()} for event in (entry, populated)])
+
+    def test_rejects_missing_or_extra_layout_fields(self):
+        entry = layout()
+        for field in ("nodes", "viewport"):
+            with self.subTest(field=field), self.assertRaises(InvalidBatch):
+                parse_batch(batch({key: value for key, value in entry.items() if key != field}))
+        for fields in ({"label": "User content"}, {"control": "open"}, {"keyWindowMS": 10, "activeMS": 10}):
+            with self.subTest(fields=fields), self.assertRaises(InvalidBatch):
+                parse_batch(batch({**entry, **fields}))
+
+    def test_rejects_invalid_layout_geometry_and_node_lists(self):
+        entry = layout()
+        for viewport in (None, [], [640], [640, 480, 1], [True, 480], [640, 480.0],
+                         [0, 480], [640, -1], [640, 100_001], ["640", 480]):
+            with self.subTest(viewport=viewport), self.assertRaises(InvalidBatch):
+                parse_batch(batch({**entry, "viewport": viewport}))
+        node = {"role": "AXButton", "rect": [0, 0, 1, 1]}
+        for nodes in (None, node, [None], [node] * (MAX_LAYOUT_NODES + 1)):
+            with self.subTest(nodes=str(nodes)[:100]), self.assertRaises(InvalidBatch):
+                parse_batch(batch({**entry, "nodes": nodes}))
+        for rect in ({}, [0, 0, 1], [0, 0, 1, 1, 1], [False, 0, 1, 1], [0, 0, 1.0, 1],
+                     [-1, 0, 1, 1], [0, -1, 1, 1], [0, 0, 0, 1], [0, 0, 1, 0],
+                     [639, 0, 2, 1], [0, 479, 1, 2]):
+            with self.subTest(rect=rect), self.assertRaises(InvalidBatch):
+                parse_batch(batch({**entry, "nodes": [{**node, "rect": rect}]}))
+
+    def test_rejects_invalid_layout_node_fields(self):
+        entry = layout()
+        node = {"role": "AXButton", "rect": [0, 0, 1, 1]}
+        invalid = (
+            {"role": "AXButton"},
+            {"rect": [0, 0, 1, 1]},
+            {**node, "role": {}},
+            {**node, "role": "AXTextField"},
+            {**node, "id": None},
+            {**node, "id": "user name"},
+            {**node, "id": "a" * 65},
+            {**node, "label": "User content"},
+            {**node, "value": "User content"},
+            {**node, "children": []},
+        )
+        for bad_node in invalid:
+            with self.subTest(node=bad_node), self.assertRaises(InvalidBatch):
+                parse_batch(batch({**entry, "nodes": [bad_node]}))
 
     def test_validates_duration_fields_and_active_relationship(self):
         event = interaction(kind="sectionLeft", keyWindowMS=499, activeMS=499)
