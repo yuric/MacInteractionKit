@@ -18,6 +18,7 @@ urlpatterns = [
     path("apps/new/", v.new_project, name="new_project"),
     path("apps/<uuid:pk>/", v.dashboard, name="dashboard"),
     path("apps/<uuid:pk>/setup/", v.setup, name="setup"),
+    path("apps/<uuid:pk>/xcode.zip", v.xcode_setup, name="xcode_setup"),
     path("apps/<uuid:pk>/rotate/", v.rotate, name="rotate"),
     path("apps/<uuid:pk>/delete/", v.delete_project, name="delete_project"),
     path("apps/<uuid:pk>/export/", v.export, name="export"),

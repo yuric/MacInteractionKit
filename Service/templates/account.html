@@ -1,11 +1,76 @@
 {% extends "base.html" %}
-{% block title %}Account · MacInteractionKit{% endblock %}
-{% block content %}<section class="wrap narrow space">
-<a href="{% url 'apps' %}">← My apps</a><h1>Account</h1><p>Signed in as <strong>{{ user.username }}</strong> on {{ site }}</p>
-<div class="panel"><h2>Change password</h2>
-<form method="post">{% csrf_token %}{% include 'fields.html' %}<button class="btn">Save password</button></form></div>
-<details class="panel"><summary>Delete account</summary>
-<p>Permanently remove your account, apps and all recordings on this server. Export any data you need first.</p>
-<form method="post" action="{% url 'delete_account' %}">{% csrf_token %}<div class="field"><label for="password">Confirm your current password</label><input type="password" id="password" name="password" autocomplete="current-password" required></div>
-<button class="btn danger">Delete my account and data</button></form></details>
-</section>{% endblock %}
+{% block title %}Profile · MacInteractionKit{% endblock %}
+{% block content %}
+<section class="wrap space profile">
+  <header class="profile-heading">
+    <h1>Profile</h1>
+    <p>Signed in as <strong>{{ user.username }}</strong></p>
+  </header>
+  <div class="profile-layout">
+    <section aria-labelledby="app-tokens">
+      <div class="spread profile-app-heading">
+        <h2 id="app-tokens">App tokens</h2>
+        <a class="btn small" href="{% url 'new_project' %}">Register app</a>
+      </div>
+      <p class="hint">Each token can upload events for one app. It cannot read recordings.</p>
+      <div class="profile-apps">
+        {% for project in projects %}
+        <article class="panel profile-app" aria-labelledby="app-{{ project.pk }}" data-profile-app>
+          <div class="spread profile-app-heading">
+            <h3 id="app-{{ project.pk }}">{{ project.name }}</h3>
+            <a href="{% url 'setup' project.pk %}" aria-label="App setup for {{ project.name }}">App setup <span aria-hidden="true">→</span></a>
+          </div>
+          <details class="profile-reveal">
+            <summary><span class="profile-show">Show token</span><span class="profile-hide">Hide token</span></summary>
+            <code class="profile-secret" id="token-{{ project.pk }}">{{ project.key }}</code>
+          </details>
+          <div class="actions profile-copy-actions" data-profile-copy-actions hidden>
+            <button class="btn alt small" type="button" data-profile-copy="token-{{ project.pk }}" data-copy-success="Token copied." aria-label="Copy token for {{ project.name }}">Copy token</button>
+            <button class="btn alt small" type="button" data-profile-copy="env-{{ project.pk }}" data-copy-success=".env entry copied." aria-label="Copy .env for {{ project.name }}">Copy .env</button>
+          </div>
+          <details class="profile-reveal" hidden>
+            <summary>.env entry</summary>
+            <code class="profile-secret" id="env-{{ project.pk }}">MACINTERACTIONKIT_TOKEN={{ project.key }}</code>
+          </details>
+          <p class="profile-copy-status hint" role="status" data-profile-copy-status></p>
+          <details class="profile-rotation">
+            <summary>Rotate token</summary>
+            <p class="hint" id="rotate-warning-{{ project.pk }}">Old builds will stop uploading immediately. Update your app with the new token.</p>
+            <form method="post" action="{% url 'rotate' project.pk %}">
+              {% csrf_token %}
+              <input type="hidden" name="from_profile" value="1">
+              <button class="btn danger small" type="submit" aria-describedby="rotate-warning-{{ project.pk }}">Rotate token now</button>
+            </form>
+          </details>
+        </article>
+        {% empty %}
+        <div class="panel">
+          <h3>Connect your first app</h3>
+          <p>Register a Mac app to get its upload token and Swift setup instructions.</p>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    <div class="profile-security">
+      <section class="panel" aria-labelledby="change-password">
+        <h2 id="change-password">Change password</h2>
+        <form method="post">
+          {% csrf_token %}
+          <input type="text" name="username" value="{{ user.username }}" autocomplete="username" hidden>
+          {% include 'fields.html' %}
+          <button class="btn small" type="submit">Save password</button>
+        </form>
+      </section>
+      <details class="panel profile-delete">
+        <summary>Delete account</summary>
+        <p>Permanently remove your account, apps and all recordings on this server. Export any data you need first.</p>
+        <form method="post" action="{% url 'delete_account' %}">
+          {% csrf_token %}
+          <div class="field"><label for="password">Confirm your current password</label><input type="password" id="password" name="password" autocomplete="current-password" required></div>
+          <button class="btn danger small" type="submit">Delete my account and data</button>
+        </form>
+      </details>
+    </div>
+  </div>
+</section>
+{% endblock %}

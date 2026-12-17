@@ -11,7 +11,7 @@ See where people click and how long they spend in each part of your macOS app. R
 
 ## Start with the hosted service
 
-1. [Create an account](https://macinteractionkit.ageoflever.com/signup/) and register your app. The dashboard gives you an app key and a Swift snippet.
+1. [Create an account](https://macinteractionkit.ageoflever.com/signup/) and register your app. The dashboard gives you a write-only upload token and a Swift snippet.
 2. In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/yuric/MacInteractionKit.git`, and add **MacInteractionKit** to your app target. The SDK requires macOS 14 or later and Swift 6.2 or later. For sandboxed builds, enable Outgoing Connections (Client).
 3. Paste the modifier on one root view per eligible window and pass your app’s current opt-in setting.
 
@@ -36,11 +36,26 @@ Replace `mik_...` with the app’s write-only ingestion key. Run the app, opt in
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.1.0")
+.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.2.0")
 
 // App target dependencies
 .product(name: "MacInteractionKit", package: "MacInteractionKit")
 ```
+
+## Configure the token outside Swift
+
+[Profile](https://macinteractionkit.ageoflever.com/account/) lists your apps. Register another app, copy its token or choose **Copy .env**. Each app has one active token. Rotating it stops uploads from older builds immediately. Existing recordings stay available. Change your account password on the same page.
+
+```dotenv
+MACINTERACTIONKIT_TOKEN=mik_...
+```
+
+- **Xcode builds.** Choose **App setup → Download Xcode configuration**. The ZIP includes a dedicated `.env`, an `.xcconfig` that includes it, a plist fragment and a short README. Use the build configuration for each app target configuration or include it from your current one. Merge the custom string into your existing Info.plist. If Xcode generates your plist, leave generation on and set **Info.plist File** to the supplied plist. Keep the files out of Copy Bundle Resources.
+- **Local runs.** Export the variable through your usual environment loader or set it under **Edit Scheme → Run → Arguments → Environment Variables**. Xcode does not automatically load `.env`.
+
+With SDK 1.2.0 or later, use `.macInteractionKit(enabled: consent)` or `.macInteractionKit(section: route, enabled: consent)`. For a private instance, also pass `server:` as shown on its setup page. The launch environment takes precedence over Info.plist. A missing or invalid token disables collection. The explicit Swift token still works and takes precedence over both.
+
+The token is visible to anyone with the built app. It only allows uploads. Never ship account passwords, private keys or a general-purpose `.env` file in a Mac app.
 
 ## Run it yourself
 
@@ -52,7 +67,7 @@ cd MacInteractionKit
 docker compose up -d --build
 ```
 
-Open [http://localhost:8118/](http://localhost:8118/), create a username and password, and register an app. Paste the generated snippet, or set the local endpoint on the modifier.
+Open [http://localhost:8118/](http://localhost:8118/), sign up with your email and a password, and register an app. Paste the generated snippet, or set the local endpoint on the modifier.
 
 ```swift
 .macInteractionKit(

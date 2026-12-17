@@ -4,6 +4,17 @@ struct ConnectedConfiguration: Equatable, Sendable {
     let key: String
     let endpoint: URL
 
+    init?(
+        server: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary
+    ) {
+        let setting = "MACINTERACTIONKIT_TOKEN"
+        guard let key = environment[setting] ?? (infoDictionary?[setting] as? String),
+              let server = server ?? URL(string: "https://macinteractionkit.ageoflever.com") else { return nil }
+        self.init(key: key, server: server)
+    }
+
     init?(key: String, server: URL) {
         guard key.hasPrefix("mik_"), key.utf8.count == 36, key.utf8.dropFirst(4).allSatisfy({
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 95].contains($0)

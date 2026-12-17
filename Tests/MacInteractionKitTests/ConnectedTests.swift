@@ -35,6 +35,37 @@ private let key = "mik_" + String(repeating: "aZ8_-", count: 6) + "b9"
     #expect(ConnectedConfiguration(key: key, server: endpoint)?.key == key)
 }
 
+@Test func connectedConfigurationReadsEnvironmentBeforeBundle() {
+    let setting = "MACINTERACTIONKIT_TOKEN"
+    let bundleKey = "mik_" + String(repeating: "B", count: 32)
+    let infoDictionary = [setting: bundleKey]
+    let fromEnvironment = ConnectedConfiguration(environment: [setting: key], infoDictionary: infoDictionary)
+    #expect(fromEnvironment?.key == key)
+    #expect(fromEnvironment?.endpoint.absoluteString == "https://macinteractionkit.ageoflever.com/v1/batch")
+    #expect(ConnectedConfiguration(environment: [:], infoDictionary: infoDictionary)?.key == bundleKey)
+}
+
+@Test func connectedConfigurationFailsClosedWithoutAValidConfiguredToken() {
+    let setting = "MACINTERACTIONKIT_TOKEN"
+    for invalid in ["", "mik_short", "$(MACINTERACTIONKIT_TOKEN)"] {
+        #expect(ConnectedConfiguration(environment: [setting: invalid], infoDictionary: [setting: key]) == nil)
+        #expect(ConnectedConfiguration(environment: [:], infoDictionary: [setting: invalid]) == nil)
+    }
+    #expect(ConnectedConfiguration(environment: [:], infoDictionary: [setting: 42]) == nil)
+    #expect(ConnectedConfiguration(environment: [:], infoDictionary: [:]) == nil)
+    #expect(ConnectedConfiguration(environment: [:], infoDictionary: nil) == nil)
+}
+
+@Test func connectedConfigurationSupportsConfiguredTokensOnSelfHostedServers() throws {
+    let setting = "MACINTERACTIONKIT_TOKEN"
+    let loopback = try #require(URL(string: "http://127.0.0.1:8118"))
+    let configuration = ConnectedConfiguration(server: loopback, environment: [:], infoDictionary: [setting: key])
+    #expect(configuration?.endpoint.absoluteString == "http://127.0.0.1:8118/v1/batch")
+
+    let insecure = try #require(URL(string: "http://collector.example"))
+    #expect(ConnectedConfiguration(server: insecure, environment: [setting: key], infoDictionary: nil) == nil)
+}
+
 @Test func connectedBatchesRespectWireLimitsAndOrder() throws {
     let small = (1...101).map { interaction($0) }
     let byCount = ConnectedBodies(small)

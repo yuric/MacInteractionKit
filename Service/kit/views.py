@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm, PasswordChangeForm
+from django.contrib.auth.forms import PasswordChangeForm
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.core.exceptions import RequestDataTooBig
@@ -17,11 +17,14 @@ from django.db.models.functions import Length
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_GET, require_http_methods
 
 from . import analytics, demo
+from .forms import SignInForm, SignupForm
 from .models import Event, Project, app_key, cutoff
+from .xcode import configuration_download
 from .validation import parse_batch, MAX_BYTES, BatchTooLarge
 
 TOKEN = re.compile(r"Bearer (mik_[A-Za-z0-9_-]{32})")
@@ -132,7 +135,7 @@ def signup(request):
         return render(request, "auth.html", {"closed": True}, status=403)
     if request.method == "POST" and limit("signup", client_ip(request), 8, 3600):
         return busy()
-    form = UserCreationForm(request.POST if request.method == "POST" else None)
+    form = SignupForm(request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         user = form.save()
         login(request, user)
@@ -146,9 +149,12 @@ def signin(request):
         return redirect("apps")
     if request.method == "POST" and limit("login", client_ip(request), 15):
         return busy()
-    form = AuthenticationForm(request, data=request.POST if request.method == "POST" else None)
+    form = SignInForm(request, data=request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         login(request, form.get_user())
+        target = request.GET.get("next", "")
+        if target.startswith("/") and url_has_allowed_host_and_scheme(target, allowed_hosts=set()):
+            return redirect(target)
         return redirect("apps")
     return render(request, "auth.html", {"form": form})
 
@@ -162,17 +168,25 @@ def signout(request):
 @login_required
 @require_http_methods(["GET", "POST"])
 def account(request):
+    if request.method == "POST" and limit("password", request.user.pk, 12):
+        return busy()
     form = PasswordChangeForm(request.user, request.POST if request.method == "POST" else None)
+    if not form.is_bound:
+        form.fields["old_password"].widget.attrs.pop("autofocus", None)
     if request.method == "POST" and form.is_valid():
         update_session_auth_hash(request, form.save())
         messages.success(request, "Password updated.")
         return redirect("account")
-    return render(request, "account.html", {"form": form})
+    return render(request, "account.html", {
+        "form": form, "projects": request.user.projects.order_by("name"),
+    })
 
 
 @login_required
 @require_POST
 def delete_account(request):
+    if limit("password", request.user.pk, 12):
+        return busy()
     if not request.user.check_password(request.POST.get("password", "")):
         messages.error(request, "Check your current password and try again.")
         return redirect("account")
@@ -226,6 +240,12 @@ def setup(request, pk):
 
 @login_required
 @require_GET
+def xcode_setup(request, pk):
+    return configuration_download(owned(request, pk).key)
+
+
+@login_required
+@require_GET
 def status(request, pk):
     return JsonResponse({"connected": owned(request, pk).retained().exists()})
 
@@ -236,7 +256,9 @@ def rotate(request, pk):
     project = owned(request, pk)
     project.key = app_key()
     project.save(update_fields=["key"])
-    messages.success(request, "Key replaced. Update your app with the new key below.")
+    messages.success(request, f"Token rotated for {project.name}. Update your app with the new token.")
+    if request.POST.get("from_profile") == "1":
+        return redirect("account")
     return redirect("setup", pk=pk)
 
 

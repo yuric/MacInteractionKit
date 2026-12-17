@@ -4,15 +4,15 @@
   <a href="{% url 'apps' %}">← My apps</a><h1>{{ project.name }}</h1>
   <div class="spread"><strong class="state{% if connected %} ready{% endif %}" {% if not connected %}data-status="{% url 'status' project.pk %}"{% endif %} role="status">{% if connected %}Events received{% else %}Waiting for first event{% endif %}</strong>
   <a class="btn small" href="{% url 'dashboard' project.pk %}">Open dashboard →</a></div>
-  <h2>1. Add the Swift package</h2>{% include "package.html" %}
-  <h2>2. Connect a window</h2>{% include "snippet.html" %}
-  <p>The key accepts uploads only. Anyone with a copy can submit events. Keep it separate from private account credentials.</p>
-  <h2>3. Check your first session</h2>
+  <h2>1. Copy your app token</h2>{% include "token.html" %}
+  <h2>2. Add the Swift package</h2>{% include "package.html" %}
+  <h2>3. Connect a window</h2>{% include "snippet.html" %}
+  <h2>4. Check your first session</h2>
   <p>Run the app, opt in and click inside the window. Keep it open for at least 10 seconds. This page checks for data automatically. Timing updates when you change sections, switch away from the app or spend 30 seconds in a focused window.</p>
   <p><a href="{% url 'docs' %}#routes">Add sections, pointer movement and outcomes →</a></p>
-  <details class="panel"><summary>Replace app key</summary><p>Old builds will stop sending data immediately. Copy the new snippet and release an updated build.</p>
-    <form method="post" action="{% url 'rotate' project.pk %}">{% csrf_token %}<button class="btn danger">Replace key now</button></form></details>
-  <details class="panel"><summary>Delete app</summary><p>This permanently deletes all recordings and revokes the key.</p>
+  <details class="panel"><summary>Rotate app token</summary><p>Old builds will stop sending data immediately. Copy the new snippet and release an updated build.</p>
+    <form method="post" action="{% url 'rotate' project.pk %}">{% csrf_token %}<button class="btn danger">Rotate token now</button></form></details>
+  <details class="panel"><summary>Delete app</summary><p>This permanently deletes all recordings and revokes the token.</p>
     <form method="post" action="{% url 'delete_project' project.pk %}">{% csrf_token %}<div class="field"><label for="confirm">Type {{ project.name }} to confirm</label><input id="confirm" name="confirm" required autocomplete="off"></div>
     <button class="btn danger">Delete app and data</button></form></details>
 </section>{% endblock %}

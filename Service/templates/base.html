@@ -10,6 +10,10 @@
   <meta property="og:image" content="{{ site }}{% static 'kit/cursor.webp' %}">
   <link rel="icon" href="{% static 'kit/brand.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'kit/site.css' %}">
+  {% if request.resolver_match.url_name == 'account' %}
+  <link rel="stylesheet" href="{% static 'kit/profile.css' %}">
+  <script defer src="{% static 'kit/profile.js' %}"></script>
+  {% endif %}
   {% block head %}{% endblock %}
   <script defer src="{% static 'kit/site.js' %}"></script>
 </head>
@@ -20,11 +24,17 @@
   <div class="links" id="nav">
     <a href="{% url 'demo' %}">Live demo</a><a href="{% url 'docs' %}">Docs</a>
     <a href="https://github.com/yuric/MacInteractionKit">GitHub <span aria-hidden="true">↗</span></a>
-    {% if user.is_authenticated %}<a href="{% url 'account' %}">Account</a>
-    <form action="{% url 'logout' %}" method="post">{% csrf_token %}<button class="text">Sign out</button></form>
+    {% if user.is_authenticated %}<a href="{% url 'apps' %}"{% if request.resolver_match.url_name == 'apps' %} aria-current="page"{% endif %}>My apps</a>
+    <form action="{% url 'logout' %}" method="post">{% csrf_token %}<button class="text" type="submit">Sign out</button></form>
     {% elif registration %}<a href="{% url 'login' %}">Sign in</a>{% endif %}
   </div>
-  <a class="btn small" href="{% if user.is_authenticated %}{% url 'apps' %}{% elif registration %}{% url 'signup' %}{% else %}{% url 'login' %}{% endif %}">{% if user.is_authenticated %}My apps{% elif registration %}Get started{% else %}Sign in{% endif %}</a>
+  {% if user.is_authenticated %}
+  <a class="btn small" href="{% url 'account' %}"{% if request.resolver_match.url_name == 'account' %} aria-current="page"{% endif %}>Profile</a>
+  {% elif registration %}
+  <a class="btn small" href="{% url 'signup' %}">Get started</a>
+  {% else %}
+  <a class="btn small" href="{% url 'login' %}">Sign in</a>
+  {% endif %}
   <button class="menu text" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false"><svg width="22" height="22" viewBox="0 0 22 22" stroke="currentColor" stroke-width="1.6"><path d="M2 7h18M2 15h18"/></svg></button>
 </nav></header>
 {% for m in messages %}<div class="notice wrap {{ m.tags }}" role="status">{{ m }}</div>{% endfor %}

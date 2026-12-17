@@ -1,6 +1,8 @@
 import json
+import plistlib
+from zipfile import ZipFile
 from datetime import timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -67,10 +69,97 @@ class ServiceTests(TestCase):
         body = b"".join(response.streaming_content) if response.streaming else response.content
         return [json.loads(line) for line in body.splitlines()]
 
+    def test_email_signup_and_legacy_login(self):
+        signup = {"username": "not-an-email", "password1": PASSWORD, "password2": PASSWORD}
+        self.assertEqual(self.client.post("/signup/", signup).status_code, 200)
+        signup["username"] = " Kit+Test@Example.org "
+        self.assertRedirects(self.client.post("/signup/", signup), "/apps/new/")
+        user = get_user_model().objects.get(username="kit+test@example.org")
+        self.assertEqual(user.email, user.username)
+        self.client.logout()
+        self.assertEqual(self.client.post("/signup/", signup).status_code, 200)
+        self.assertRedirects(self.client.post("/login/", {
+            "username": "KIT+test@Example.org", "password": PASSWORD}), "/apps/")
+        self.client.logout()
+        self.owner.set_password(PASSWORD)
+        self.owner.save()
+        self.assertRedirects(self.client.post("/login/", {
+            "username": self.owner.username, "password": PASSWORD}), "/apps/")
+
+    def test_owner_profile_exposes_only_own_app_tokens_and_can_rotate_one(self):
+        self.assertRedirects(self.client.get("/account/"), "/login/?next=/account/",
+                             fetch_redirect_response=False)
+        second = self.owner.projects.create(name="My second app")
+        self.client.force_login(self.owner)
+        page = self.client.get("/account/")
+        self.assertContains(page, 'href="/apps/new/"')
+        self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + second.key)
+        self.assertContains(page, self.project.key)
+        self.assertNotContains(page, self.other_project.key)
+        self.assertNotContains(page, self.other_project.name)
+        self.assertIn("no-store", page["Cache-Control"])
+        self.assertRedirects(self.client.post(self.app + "rotate/", {"from_profile": "1"}), "/account/")
+        updated = self.client.get("/account/")
+        self.assertNotContains(updated, self.project.key)
+        self.assertContains(updated, second.key)
+        self.project.refresh_from_db()
+        self.assertContains(updated, self.project.key)
+
+    def test_password_change_validates_old_password_and_invalidates_other_sessions(self):
+        self.owner.set_password(PASSWORD)
+        self.owner.save()
+        self.client.force_login(self.owner)
+        other = Client()
+        other.force_login(self.owner)
+        new = "an-independent-long-password-967!"
+        fields = {"old_password": "wrong", "new_password1": new, "new_password2": new}
+        self.assertEqual(self.client.post("/account/", fields).status_code, 200)
+        self.assertEqual(other.get("/apps/").status_code, 200)
+        fields["old_password"] = PASSWORD
+        self.assertRedirects(self.client.post("/account/", fields), "/account/")
+        self.assertRedirects(other.get("/apps/"), "/login/?next=/apps/", fetch_redirect_response=False)
+        self.owner.refresh_from_db()
+        self.assertTrue(self.owner.check_password(new))
+
+    def test_xcode_package_is_private_and_contains_only_app_configuration(self):
+        url = self.app + "xcode.zip"
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.client.force_login(self.other_owner)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.owner)
+        response = self.client.get(url)
+        self.assertEqual(response["Content-Type"], "application/zip")
+        self.assertIn("no-store", response["Cache-Control"])
+        with ZipFile(BytesIO(response.content)) as archive:
+            self.assertEqual(set(archive.namelist()), {".env", "MacInteractionKit.xcconfig",
+                                                      "MacInteractionKit.plist", "README.txt"})
+            self.assertEqual(archive.read(".env").decode().strip(), "MACINTERACTIONKIT_TOKEN=" + self.project.key)
+            self.assertEqual(archive.read("MacInteractionKit.xcconfig").strip(), b'#include ".env"')
+            self.assertEqual(plistlib.loads(archive.read("MacInteractionKit.plist")),
+                             {"MACINTERACTIONKIT_TOKEN": "$(MACINTERACTIONKIT_TOKEN)"})
+
+    def test_login_returns_to_dashboard_links_on_this_site_only(self):
+        self.owner.set_password(PASSWORD)
+        self.owner.save()
+        for target in (self.app, "/account/", "//other.example/", "https://other.example/"):
+            self.client.logout()
+            result = self.client.post("/login/?next=" + target,
+                                      {"username": self.owner.username, "password": PASSWORD})
+            self.assertRedirects(result, target if target in (self.app, "/account/") else "/apps/")
+
+    @override_settings(SITE_URL="http://localhost:8118")
+    def test_setup_has_both_token_instructions_and_direct_sdk(self):
+        self.client.force_login(self.owner)
+        page = self.client.get(self.app + "setup/")
+        self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + self.project.key)
+        self.assertContains(page, ".macInteractionKit(")
+        self.assertContains(page, "1.2.0")
+        self.assertContains(page, 'server: URL(string: "http://localhost:8118")!')
+
     def test_signup_login_logout_and_project_creation(self):
         self.assertRedirects(self.client.get("/apps/"), "/login/?next=/apps/",
                              fetch_redirect_response=False)
-        account = {"username": "reader-admin", "password1": PASSWORD, "password2": PASSWORD}
+        account = {"username": "reader@example.test", "password1": PASSWORD, "password2": PASSWORD}
         self.assertIn(self.client.post("/signup/", account).status_code, (302, 303))
         apps = self.client.get("/apps/")
         self.assertEqual(apps.status_code, 200)
