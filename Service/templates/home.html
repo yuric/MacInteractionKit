@@ -13,7 +13,7 @@
 <section class="cinema wrap reveal">
   <p class="eyebrow">Session replay</p>
   <h2>Follow the cursor.<br><span>Leave the screen private.</span></h2>
-  <p class="lede">Step through a sample editing session. The player draws clicks and optional pointer paths on a grid using the original timing and window dimensions. No screenshots, keystrokes or video files.</p>
+  <p class="lede">Step through a sample editing session. The player uses original timing and window dimensions to show clicks and optional pointer paths. With visual playback enabled, it can also show generic control geometry. No screenshots, keystrokes or video files.</p>
   <div class="wall">
     <div class="window"><div class="traffic"><i></i><i></i><i></i><b>Luma &nbsp; / &nbsp; Sample recording</b></div>
     {% include 'player.html' with events=preview %}</div>
@@ -47,7 +47,8 @@ Workspace()
     .<strong>macInteractionKit</strong>(
         <span>"mik_…"</span>,
         section: route,
-        enabled: consent
+        enabled: consent,
+        visualReplay: true
     )</pre></div>
 </section>
 <section id="start" class="wrap reveal">

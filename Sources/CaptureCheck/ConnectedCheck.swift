@@ -18,6 +18,7 @@ private final class ConnectedModel {
     var server: URL
     var enabled = false
     var movement = true
+    var visualReplay = false
     var paused = false
     var defaultSection = false
     var section = Section.board
@@ -48,7 +49,8 @@ private struct ConnectedExample: View {
         } else {
             ConnectedControls(model: model)
                 .macInteractionKit(model.key, section: model.section, enabled: model.enabled,
-                                   movement: model.movement, paused: model.paused, server: model.server)
+                                   movement: model.movement, paused: model.paused,
+                                   visualReplay: model.visualReplay, server: model.server)
         }
     }
 }
@@ -189,8 +191,44 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     send()
     w.contentView = nil
     settle()
+    // Exercise both public visual entry points with new, independent sessions.
+    let waitForStaleDelivery = max(purgeDeadline, ContinuousClock.now + .seconds(11))
+    model.defaultSection = false
+    model.key = "mik_" + String(repeating: "f", count: 32)
+    model.visualReplay = true
+    model.movement = false
+    let visualView = NSHostingView(rootView: ConnectedExample(model: model))
+    w.contentView = visualView
+    visualView.frame = rect
+    visualView.layoutSubtreeIfNeeded()
+    settle()
+    send()
+    model.paused = true
+    settle()
+    try await awaitReceipt("swiftui-visual")
+    send()
+    w.contentView = nil
+
+    let root = NSView(frame: rect)
+    let action = NSButton(title: "PRIVATE_APPKIT_TITLE", target: nil, action: nil)
+    action.frame = NSRect(x: 90, y: 70, width: 140, height: 40)
+    root.addSubview(action)
+    w.contentView = root
+    let native = MacInteractionWindow(w, projectKey: "mik_" + String(repeating: "g", count: 32),
+                                      enabled: false, visualReplay: true, server: model.server)!
+    native.identify(action, as: "native.save")
+    send()
+    native.update(section: "editor", enabled: true)
+    settle()
+    send()
+    native.outcome("save.done")
+    native.update(enabled: true, paused: true)
+    try await awaitReceipt("appkit-visual")
+    send()
+    native.stop()
+    precondition(w.acceptsMouseMovedEvents == originalMovement)
     // Keep the detached hosting view alive past the queued pointer event's deadline.
-    try await ContinuousClock().sleep(until: max(purgeDeadline, ContinuousClock.now + .seconds(11)))
+    try await ContinuousClock().sleep(until: waitForStaleDelivery)
     withExtendedLifetime(view) {}
     print("PASS. Offscreen connected capture exercised the public modifier.")
 }

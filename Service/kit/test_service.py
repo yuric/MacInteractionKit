@@ -13,9 +13,10 @@ from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from django.utils.html import json_script
 
 from .models import Event, Project
-from .validation import MAX_BYTES
+from .validation import MAX_BYTES, MAX_LAYOUT_NODES
 
 
 PASSWORD = "yI3V%Cp86Gx1sR"
@@ -34,6 +35,13 @@ def interaction(recording, **fields):
         "control": "open",
         **fields,
     }
+
+
+def layout(recording, **fields):
+    event = {"viewport": [800, 600], "nodes": [], **fields, "kind": "layout"}
+    row = interaction(recording, **event)
+    del row["control"]
+    return row
 
 
 @override_settings(
@@ -155,10 +163,11 @@ class ServiceTests(TestCase):
         page = self.client.get(self.app + "setup/")
         self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + self.project.key)
         self.assertContains(page, ".macInteractionKit(")
-        self.assertContains(page, "1.4.0")
+        self.assertContains(page, "1.5.0")
+        self.assertContains(page, "visualReplay: true")
         self.assertContains(page, 'server: URL(string: "http://localhost:8118")!')
 
-    def test_signup_login_logout_and_project_creation(self):
+    def test_signup_login_logout_and_first_replay_for_new_project(self):
         self.assertRedirects(self.client.get("/apps/"), "/login/?next=/apps/",
                              fetch_redirect_response=False)
         account = {"username": "reader@example.test", "password1": PASSWORD, "password2": PASSWORD}
@@ -177,6 +186,11 @@ class ServiceTests(TestCase):
         login = {"username": account["username"], "password": PASSWORD}
         self.assertIn(self.client.post("/login/", login).status_code, (302, 303))
         self.assertContains(self.client.get("/apps/"), project.name)
+        snapshot = layout(self.recording, nodes=[{"role": "control", "id": "open", "rect": [4, 8, 60, 24]}])
+        self.assertEqual(self.ingest(project.key, events=[snapshot]).status_code, 204)
+        replay = self.client.get(f"/apps/{project.pk}/sessions/{self.recording}/")
+        self.assertContains(replay, json_script(replay.context["events"], "replay-data"))
+        self.assertEqual(replay.context["events"], [snapshot])
 
     def test_owner_isolation_for_reads_and_mutations(self):
         event = interaction(self.recording)
@@ -255,6 +269,27 @@ class ServiceTests(TestCase):
         self.assertFalse(expired_rows.exists())
         self.assertEqual(self.exported(), [retained])
 
+    def test_demo_geometry_matches_every_click_and_the_ingest_contract(self):
+        from .demo import trace
+        from .validation import parse_batch
+        for index in (0, 2, 3, 5, 200):
+            rows = trace(index)
+            for start in range(0, len(rows), 100):
+                batch = rows[start:start + 100]
+                self.assertEqual(parse_batch(json.dumps({"events": batch}).encode()), batch)
+            for event in rows:
+                if event["kind"] == "sectionEntered":
+                    frame = None
+                elif event["kind"] == "layout":
+                    frame = event
+                elif event["kind"] == "pointerDown":
+                    self.assertIsNotNone(frame)
+                    x, y = event["point"]
+                    matches = [n for n in frame["nodes"] if n.get("id") == event["control"]]
+                    self.assertEqual(len(matches), 1)
+                    left, top, width, height = matches[0]["rect"]
+                    self.assertTrue(left <= x < left + width and top <= y < top + height)
+
     def test_public_docs_and_demo(self):
         for path in ("/docs/", "/demo/"):
             with self.subTest(path=path):
@@ -308,6 +343,67 @@ class ServiceTests(TestCase):
         replay_url = self.app + f"sessions/{self.recording}/"
         self.assertContains(dashboard, f'href="{replay_url}"')
         self.assertEqual(self.client.get(replay_url).context["events"], rows)
+
+    def test_layout_ingestion_round_trips_and_leaves_dashboard_timing_intact(self):
+        structure = [
+            {"role": "AXSlider", "rect": [8, 10, 14, 18], "id": "title.size"},
+            {"role": "AXButton", "rect": [17, 21, 100, 200]},
+        ]
+        snapshot = layout(self.recording, sequence=2, elapsedMS=10, nodes=structure)
+        clear = layout(self.recording, sequence=5, elapsedMS=1050)
+        base = interaction(self.recording)
+        del base["control"]
+        interactions = [
+            {**base, "kind": "sectionEntered", "elapsedMS": 0, "controls": ["open"]},
+            interaction(self.recording, kind="pointerDown", sequence=3, elapsedMS=400,
+                        point=[12, 18], viewport=[800, 599.5], button=0),
+            {**base, "kind": "sectionTime", "sequence": 4, "elapsedMS": 900,
+             "keyWindowMS": 513, "activeMS": 312},
+            {**base, "kind": "sectionLeft", "sequence": 6, "elapsedMS": 2200,
+             "keyWindowMS": 237, "activeMS": 108},
+        ]
+        self.assertEqual(self.ingest(self.project.key, events=interactions).status_code, 204)
+        self.client.force_login(self.owner)
+
+        def metrics():
+            context = self.client.get(self.app).context
+            section = context["sections"][0]
+            return (context["active"], context["focused"], context["clicks"], section["visits"],
+                    section["clicks"], section["active_ms"], section["focused_ms"])
+
+        before = metrics()
+        invalid = {**snapshot, "nodes": [{**structure[0], "label": "Free-form content"}]}
+        self.assertEqual(self.ingest(self.project.key, events=[clear, invalid]).status_code, 400)
+        self.assertEqual(self.project.events.count(), len(interactions))
+        uppercase = {**snapshot, "recording": snapshot["recording"].upper()}
+        self.assertEqual(self.ingest(self.project.key, events=[clear, uppercase, snapshot]).status_code, 204)
+        self.assertEqual(self.ingest(self.project.key, events=[uppercase, clear]).status_code, 204)
+        self.assertEqual(metrics(), before)
+        rows = sorted([*interactions, snapshot, clear], key=lambda event: event["sequence"])
+        self.assertEqual(self.project.events.count(), len(rows))
+        self.assertEqual(self.exported(), rows)
+        replay = self.client.get(self.app + f"sessions/{self.recording}/")
+        self.assertEqual(replay.context["events"], rows)
+        self.assertContains(replay, json_script(replay.context["events"], "replay-data"))
+        self.assertNotContains(replay, "Free-form content")
+
+    def test_large_layouts_keep_the_replay_page_payload_bounded(self):
+        self.client.force_login(self.owner)
+        nodes = [{"role": "AXIncrementor", "rect": [20_000, 40_000, 30_000, 60_000],
+                  "id": f"node.{index:059d}"} for index in range(MAX_LAYOUT_NODES)]
+        rows = [layout(self.recording, sequence=i, elapsedMS=i, viewport=[100_000, 100_000], nodes=nodes)
+                for i in range(1, 301)]
+        for index in range(0, len(rows), 5):
+            self.assertEqual(self.ingest(self.project.key, events=rows[index:index + 5]).status_code, 204)
+
+        replay_url = self.app + f"sessions/{self.recording}/"
+        first = self.client.get(replay_url)
+        self.assertTrue(first.context["page"].has_next())
+        second = self.client.get(replay_url + "?page=2")
+        self.assertEqual(first.context["events"] + second.context["events"], rows)
+        for response in (first, second):
+            payload = json_script(response.context["events"], "replay-data").encode()
+            self.assertLess(len(payload), 4 * 1024**2)
 
     @override_settings(MAX_EVENTS=1)
     def test_quota_allows_retry_and_reopens_after_deletion(self):
@@ -395,3 +491,47 @@ class ServiceTests(TestCase):
         page = self.client.get(self.app + f"sessions/{self.recording}/?page=2")
         self.assertContains(page, 'data-previous="2"')
         self.assertEqual(page.context["events"], rows[2:])
+
+    @patch("kit.views.PAGE", 3)
+    def test_layout_carries_to_a_page_only_with_continuous_section_and_viewport(self):
+        self.client.force_login(self.owner)
+        cases = {
+            "continuous": ({}, {}, 4, 400, 1),
+            "empty snapshot": ({"layout": True}, {}, 4, 400, 2),
+            "gap before the page": ({}, {}, 5, 400, None),
+            "gap in the lookback": ({"sequence": 3}, {"sequence": 4}, 5, 500, None),
+            "section entered": ({"kind": "sectionEntered", "controls": []}, {}, 4, 400, None),
+            "section left": ({"kind": "sectionLeft", "keyWindowMS": 10, "activeMS": 5}, {}, 4, 400, None),
+            "changed section": ({"section": "editor"}, {}, 4, 400, None),
+            "resized": ({"viewport": [801, 600]}, {}, 4, 400, None),
+            "elapsed time reversed": ({}, {}, 4, 290, None),
+        }
+        for name, (fields, later, sequence, elapsed, carried_sequence) in cases.items():
+            with self.subTest(name=name):
+                recording = uuid4()
+                snapshot = layout(recording, elapsedMS=100, nodes=[{"role": "AXButton", "rect": [0, 0, 1, 1]}])
+                first = interaction(recording, kind="movement", sequence=sequence, elapsedMS=elapsed,
+                                    point=[10, 10], viewport=[799.5, 600])
+                del first["control"]
+                if fields.get("layout"):
+                    second = layout(recording, sequence=2, elapsedMS=200)
+                else:
+                    second = {**first, "sequence": 2, "elapsedMS": 200, **fields}
+                    if second["kind"] != "movement":
+                        del second["point"], second["viewport"]
+                third = {**first, "sequence": 3, "elapsedMS": 300, **later}
+                rows = [snapshot, second, third, first]
+                self.assertEqual(self.ingest(self.project.key, events=rows).status_code, 204)
+                path = self.app + f"sessions/{recording}/?page=2"
+                replay = self.client.get(path)
+                self.assertEqual(replay.context["events"], [first])
+                expected = next((event for event in rows if event["sequence"] == carried_sequence), None)
+                self.assertEqual(replay.context["previous_layout"], expected)
+                if expected:
+                    self.assertContains(replay, json_script(replay.context["previous_layout"],
+                                                           "replay-previous-layout"))
+                else:
+                    self.assertNotContains(replay, 'id="replay-previous-layout"')
+                if name == "continuous":
+                    with patch("kit.views.MAX_LAYOUT_LOOKBACK", 2):
+                        self.assertIsNone(self.client.get(path).context["previous_layout"])

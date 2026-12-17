@@ -11,6 +11,11 @@ public final class InteractionRecorder {
         case windowContent
     }
 
+    let visualReplay: Bool
+    private var lastLayout: VisualLayout?
+    private var visualTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var readingLayout = false
     private let captureArea: CaptureArea
     private let app: String
     private let build: String
@@ -37,7 +42,9 @@ public final class InteractionRecorder {
     /// Pass a positive interval to send incremental timing at that cadence and on blur.
     /// Use HostedBatchSender to encode these deltas as sectionTime for the hosted service.
     public init(app: StaticString, captureArea: CaptureArea = .view, checkpointInterval: Duration? = nil,
+                visualReplay: Bool = false,
                 receive: @escaping @MainActor (Interaction) -> Void) {
+        self.visualReplay = visualReplay
         self.captureArea = captureArea
         self.app = app.description
         self.build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
@@ -45,16 +52,21 @@ public final class InteractionRecorder {
         self.checkpointInterval = checkpointInterval.flatMap { $0 > .zero ? $0 : nil }
     }
 
-    init(receive: @escaping @MainActor (Interaction) -> Void) {
+    init(visualReplay: Bool = false, captureArea: CaptureArea = .view, receive: @escaping @MainActor (Interaction) -> Void) {
+        self.visualReplay = visualReplay
         app = Bundle.main.bundleIdentifier.flatMap { ProductName.checked($0, maxLength: 160) } ?? "app"
         build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
             .flatMap { ProductName.checked($0, maxLength: 160) } ?? "dev"
         emit = receive
-        captureArea = .view
+        self.captureArea = captureArea
         checkpointInterval = .seconds(30)
     }
 
-    deinit { checkpointTask?.cancel() }
+    deinit {
+        checkpointTask?.cancel()
+        visualTask?.cancel()
+        refreshTask?.cancel()
+    }
 
     private var now: TimeInterval {
         let span = origin.duration(to: .now).components
@@ -118,6 +130,7 @@ public final class InteractionRecorder {
         if name != section {
             if section != nil { send(.sectionLeft, duration: interval.finish(at: now)) }
             section = name
+            lastLayout = nil
             updateFocus()
             currentControls = view.controls
             send(.sectionEntered, catalog: sequence == 0 ? view.catalog : nil, controls: currentControls)
@@ -125,6 +138,43 @@ public final class InteractionRecorder {
             currentControls = view.controls
             send(.controlsChanged, controls: currentControls)
         }
+        guard visualReplay else { return }
+        scheduleLayout()
+        if visualTask == nil {
+            // Catch changes in untagged native controls even if SwiftUI did not update.
+            visualTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    guard let self else { return }
+                    if self.observed?.isKeyWindow == true && NSApp.isActive { self.captureLayout() }
+                }
+            }
+        }
+    }
+
+    private func scheduleLayout() {
+        guard visualReplay, refreshTask == nil, section != nil else { return }
+        // Never walk an accessibility tree inside a SwiftUI view update.
+        refreshTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.refreshTask = nil
+            self.captureLayout()
+        }
+    }
+
+    private func captureLayout() {
+        guard visualReplay, !readingLayout, let host, let section, let w = observed, host.window === w,
+              w.isVisible, !w.isMiniaturized, w.alphaValue > 0, w.attachedSheet == nil, w.sheetParent == nil,
+              !host.isHiddenOrHasHiddenAncestor,
+              let surface = captureArea == .windowContent ? w.contentView : host else { return }
+        readingLayout = true
+        defer { readingLayout = false }
+        guard let layout = VisualLayout(surface: surface, host: host, allowedIDs: Set(currentControls)),
+              layout != lastLayout, self.host === host, self.section == section, !cancelled,
+              w.attachedSheet == nil else { return }
+        lastLayout = layout
+        send(.layout, size: layout.viewport, nodes: layout.nodes)
     }
 
     func disconnect(_ view: AttachmentView) {
@@ -135,6 +185,11 @@ public final class InteractionRecorder {
         // Detachment also covers withdrawal. Never flush a final event after consent ends.
         checkpointTask?.cancel()
         checkpointTask = nil
+        visualTask?.cancel()
+        visualTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        lastLayout = nil
         section = nil
         currentControls = []
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -178,6 +233,7 @@ public final class InteractionRecorder {
             && w.attachedSheet == nil
         let time = now
         interval.setFocused(focused, at: time)
+        if focused { scheduleLayout() }
         guard let checkpointInterval else { return }
         if !focused {
             guard let checkpointTask else { return }
@@ -217,7 +273,7 @@ public final class InteractionRecorder {
         guard bounds.contains(local), surface.visibleRect.contains(local),
               bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite else { return }
         interval.activity(at: now)
-        guard e.type != .scrollWheel else { return }
+        guard e.type != .scrollWheel else { scheduleLayout(); return }
         let point = CGPoint(x: (local.x - bounds.minX).rounded(),
                             y: (surface.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y).rounded())
         if !press {
@@ -225,10 +281,14 @@ public final class InteractionRecorder {
             send(.movement, point: point, size: bounds.size)
             return
         }
+        // Take the pre-action layout before the control can change the current view.
+        captureLayout()
+        scheduleLayout()
         let screenPoint = w.convertPoint(toScreen: e.locationInWindow)
         let target = axReady ? Self.control(at: screenPoint, in: w) : nil
         let id = target?.name.flatMap { currentControls.contains($0) ? $0 : nil }
-        send(.pointerDown, role: target?.role, control: id, point: point, size: bounds.size,
+        let marker = lastLayout?.control(at: point).flatMap { currentControls.contains($0) ? $0 : nil }
+        send(.pointerDown, role: target?.role, control: id ?? marker, point: point, size: bounds.size,
              button: e.buttonNumber)
     }
 
@@ -255,13 +315,14 @@ public final class InteractionRecorder {
     private func send(_ kind: Interaction.Kind, catalog: [String]? = nil, controls: [String]? = nil,
                       role: String? = nil, control: String? = nil,
                       point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil,
-                      duration: (key: Int, active: Int)? = nil, checkpoint: Bool = false) {
+                      duration: (key: Int, active: Int)? = nil, checkpoint: Bool = false,
+                      nodes: [Interaction.LayoutNode]? = nil) {
         guard let section else { return }
         sequence += 1
         emit(Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
                          elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
                          catalog: catalog, controls: controls, role: role, control: control, point: point, viewport: size, button: button,
-                         keyWindowMS: duration?.key, activeMS: duration?.active, isTimingCheckpoint: checkpoint))
+                         keyWindowMS: duration?.key, activeMS: duration?.active, nodes: nodes, isTimingCheckpoint: checkpoint))
     }
 }
 
@@ -272,10 +333,11 @@ struct Attachment: NSViewRepresentable {
     let controls: [String]
     let movement: Bool
     let paused: Bool
+    let frames: [TaggedFrame]
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
     func updateNSView(_ view: AttachmentView, context: Context) {
         view.configure(recorder: recorder, section: section, catalog: catalog, controls: controls,
-                       movement: movement, paused: paused)
+                       movement: movement, paused: paused, frames: frames)
     }
     static func dismantleNSView(_ view: AttachmentView, coordinator: ()) {
         view.recorder?.disconnect(view)
@@ -289,6 +351,7 @@ final class AttachmentView: NSView {
     var catalog: [String] = []
     var controls: [String] = []
     var movement = false
+    var frames: [TaggedFrame] = []
     var windowChanged: ((AttachmentView) -> Void)?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() {
@@ -299,7 +362,7 @@ final class AttachmentView: NSView {
     func refresh() { recorder?.connect(self, section: section, movement: movement) }
 
     func configure(recorder: InteractionRecorder?, section: String?, catalog: [String],
-                   controls: [String], movement: Bool, paused: Bool) {
+                   controls: [String], movement: Bool, paused: Bool, frames: [TaggedFrame] = []) {
         if self.recorder !== recorder { self.recorder?.disconnect(self) }
         if paused, self.section != nil { recorder?.finish() }
         self.recorder = recorder
@@ -307,6 +370,7 @@ final class AttachmentView: NSView {
         self.catalog = Array(catalog.prefix(512))
         self.controls = Array(controls.prefix(512))
         self.movement = movement
+        self.frames = frames
         refresh()
     }
 }

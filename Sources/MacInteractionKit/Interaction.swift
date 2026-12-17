@@ -4,7 +4,21 @@ import SwiftUI
 /// Only static product vocabulary, opaque IDs, timing and geometry belong here.
 public struct Interaction: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case sectionEntered, sectionLeft, controlsChanged, pointerDown, movement, outcome
+        case sectionEntered, sectionLeft, controlsChanged, pointerDown, movement, outcome, layout
+    }
+
+    /// A visible control. Rectangles use whole points from the top left of the viewport.
+    /// Only IDs explicitly declared by the host can leave the app.
+    public struct LayoutNode: Codable, Equatable, Sendable {
+        public let role: String
+        public let rect: [Int]
+        public let id: String?
+
+        init(role: String, rect: [Int], id: String? = nil) {
+            self.role = role
+            self.rect = rect
+            self.id = id
+        }
     }
 
     public let schema: Int
@@ -27,12 +41,14 @@ public struct Interaction: Codable, Sendable {
     public let keyWindowMS: Int?
     /// Focused time, excluding periods over 60 seconds since focus or pointer activity.
     public internal(set) var activeMS: Int? = nil
+    /// A complete, bounded replacement of the previous visual layout. Empty clears it.
+    public internal(set) var nodes: [LayoutNode]? = nil
     // Only the connected transport exposes a separate wire kind for checkpoints.
     var isTimingCheckpoint = false
 
     private enum CodingKeys: String, CodingKey {
         case schema, app, build, recording, sequence, elapsedMS, section, kind
-        case catalog, controls, role, control, point, viewport, button, keyWindowMS, activeMS
+        case catalog, controls, role, control, point, viewport, button, keyWindowMS, activeMS, nodes
     }
 }
 
@@ -103,10 +119,47 @@ struct Interval {
     }
 }
 
-struct ControlKey: PreferenceKey {
-    static var defaultValue: Set<String> { [] }
-    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
-        value.formUnion(nextValue())
+struct TaggedBounds {
+    let id: String
+    let bounds: Anchor<CGRect>
+}
+
+struct TaggedFrame: Equatable {
+    let id: String
+    let frame: CGRect
+}
+
+private struct ControlKey: PreferenceKey {
+    static var defaultValue: [TaggedBounds] { [] }
+
+    static func reduce(value: inout [TaggedBounds], nextValue: () -> [TaggedBounds]) {
+        guard value.count < 512 else { return }
+        value.append(contentsOf: nextValue().prefix(512 - value.count))
+    }
+}
+
+extension View {
+    /// Resolve bounds at the attachment, after SwiftUI has laid out the tagged controls.
+    /// The IDs are a static vocabulary even when the view uses dynamic text.
+    @MainActor
+    func interactionBackground<Content: View>(
+        visual: Bool, @ViewBuilder content: @escaping ([String], [TaggedFrame]) -> Content
+    ) -> some View {
+        backgroundPreferenceValue(ControlKey.self) { tags in
+            let names = Set(tags.map(\.id)).sorted()
+            GeometryReader { proxy in
+                content(names, visual ? tags.map { TaggedFrame(id: $0.id, frame: proxy[$0.bounds]) } : [])
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
+    fileprivate func interactionTag(_ id: String?) -> some View {
+        accessibilityIdentifier(ProductName.prefix + (id ?? ""))
+            .anchorPreference(key: ControlKey.self, value: .bounds) { anchor in
+                id.map { [TaggedBounds(id: $0, bounds: anchor)] } ?? []
+            }
     }
 }
 
@@ -114,8 +167,7 @@ public extension View {
     /// Optional. Apply to shared controls. Uses SwiftUI's accessibility identifier slot.
     func interactionID(_ name: StaticString) -> some View {
         let id = ProductName.checked(name.description)
-        return accessibilityIdentifier(ProductName.prefix + (id ?? ""))
-            .preference(key: ControlKey.self, value: id.map { [$0] } ?? [])
+        return interactionTag(id)
     }
 
     /// A single call site inside a ForEach can name a whole family of static tabs.
@@ -123,8 +175,7 @@ public extension View {
     where Option.RawValue == String {
         let id = Option.allCases.contains(where: { $0.rawValue == option.rawValue })
             ? ProductName.checked(option.rawValue) : nil
-        return accessibilityIdentifier(ProductName.prefix + (id ?? ""))
-            .preference(key: ControlKey.self, value: id.map { [$0] } ?? [])
+        return interactionTag(id)
     }
 
     /// Mount once per window, at the root of an approved, non-sensitive surface.
@@ -138,10 +189,9 @@ public extension View {
     ) -> some View where Section.RawValue == String {
         let catalog = enabled && !paused ? Section.allCases.compactMap { ProductName.checked($0.rawValue) }.sorted() : []
         let name = catalog.contains(section.rawValue) ? section.rawValue : nil
-        return backgroundPreferenceValue(ControlKey.self) { ids in
+        return interactionBackground(visual: recorder?.visualReplay == true && name != nil) { ids, frames in
             Attachment(recorder: recorder, section: name, catalog: catalog,
-                       controls: ids.sorted(), movement: movement, paused: enabled && paused)
-                .allowsHitTesting(false).accessibilityHidden(true)
+                       controls: ids, movement: movement, paused: enabled && paused, frames: frames)
         }
     }
 }

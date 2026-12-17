@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 from datetime import timedelta
+from math import ceil
 
 from django.conf import settings
 from django.contrib import messages
@@ -29,6 +30,8 @@ from .validation import parse_batch, MAX_BYTES, BatchTooLarge
 
 TOKEN = re.compile(r"Bearer (mik_[A-Za-z0-9_-]{32})")
 PAGE = 10000
+MAX_LAYOUT_LOOKBACK = 10000
+REPLAY_PAGE_BYTES = 4 * 1024**2
 
 
 def limit(scope, identity, count, period=60):
@@ -305,22 +308,57 @@ def dashboard(request, pk):
         **analytics.summary(selected, days + int(days == settings.RETENTION_DAYS))))
 
 
+def previous_layout(events, first):
+    if first["kind"] in {"sectionEntered", "sectionLeft", "layout"}:
+        return None
+    sequence = first["sequence"]
+    elapsed = first["elapsedMS"]
+    section = first["section"]
+    viewport = tuple(map(ceil, first["viewport"])) if "viewport" in first else None
+    # Scan only the metadata needed to establish continuity. Fetch a single full snapshot.
+    history = events.filter(sequence__gte=max(1, sequence - MAX_LAYOUT_LOOKBACK), sequence__lt=sequence)
+    newest_first = history.order_by("-sequence").values_list(
+        "sequence", "elapsed", "section", "kind", "detail__viewport"
+    )
+    for prior, time, prior_section, kind, size in newest_first.iterator(chunk_size=128):
+        if (prior != sequence - 1 or time > elapsed or prior_section != section
+                or kind in {"sectionEntered", "sectionLeft"}):
+            break
+        if size is not None:
+            size = tuple(map(ceil, size))
+            if viewport is not None and size != viewport:
+                break
+            viewport = size
+        if kind == "layout":
+            snapshot = events.filter(sequence=prior).first()
+            return snapshot.wire() if snapshot else None
+        sequence, elapsed = prior, time
+    return None
+
+
 @login_required
 @require_GET
 def recording(request, pk, recording):
     project = owned(request, pk)
     events = project.retained().filter(recording=recording).order_by("sequence")
-    # An inventory can be substantially larger than a pointer sample.
-    largest = events.aggregate(size=Max(Length("detail")))["size"] or 1
-    limit_per_page = min(PAGE, max(1, (4 * 1024**2) // (largest + 256)))
+    sizes = events.aggregate(largest=Max(Length("detail")),
+                             layout=Max(Length("detail"), filter=Q(kind="layout")))
+    largest = sizes["largest"] or 1
+    # A later page can embed one snapshot in addition to its own events.
+    reserve = sizes["layout"] + 512 if sizes["layout"] else 0
+    overhead = 512 if reserve else 256
+    limit_per_page = min(PAGE, max(1, (REPLAY_PAGE_BYTES - reserve) // (largest + overhead)))
     page = Paginator(events, limit_per_page).get_page(request.GET.get("page"))
     rows = [r.wire() for r in page.object_list]
     if not rows:
         raise Http404
     previous = (events.values_list("sequence", flat=True)[page.start_index() - 2]
                 if page.has_previous() else 0)
+    layout = None
+    if reserve and previous and previous == rows[0]["sequence"] - 1:
+        layout = previous_layout(events, rows[0])
     return render(request, "recording.html", dict(project=project, recording=recording, events=rows,
-                  previous=previous,
+                  previous=previous, previous_layout=layout,
                   page=page, build=rows[0]["build"], size=len(rows)))
 
 

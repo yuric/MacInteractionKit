@@ -7,6 +7,7 @@ import re
 MAX_BYTES = 128 * 1024
 MAX_EVENTS = 100
 MAX_INVENTORY = 512
+MAX_LAYOUT_NODES = 128
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_VIEWPORT = 100_000
 
@@ -24,12 +25,14 @@ _KIND_FIELDS = {
     "pointerDown": ({"point", "viewport", "button"}, {"role", "control"}),
     "movement": ({"point", "viewport"}, set()),
     "outcome": ({"control"}, set()),
+    "layout": ({"viewport", "nodes"}, set()),
 }
 # Roles admitted by InteractionRecorder.control(at:in:).
 _ROLES = {
     "AXButton", "AXRadioButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton",
     "AXSlider", "AXLink", "AXTab", "AXSwitch", "AXRow", "AXIncrementor",
 }
+_LAYOUT_ROLES = _ROLES | {"control"}
 
 
 class InvalidBatch(ValueError):
@@ -104,11 +107,13 @@ def _validate_event(event: object) -> None:
             _validate_inventory(event[field], field)
     if "control" in event:
         _require_name(event["control"], _DECLARED_ID, "control")
-    if "role" in event and (type(event["role"]) is not str or event["role"] not in _ROLES):
-        raise InvalidBatch("Unsupported accessibility role")
+    if "role" in event:
+        _validate_role(event["role"], _ROLES)
 
     if kind in {"movement", "pointerDown"}:
         _validate_geometry(event["point"], event["viewport"])
+    if kind == "layout":
+        _validate_layout(event["viewport"], event["nodes"])
     if kind == "pointerDown":
         _require_integer(event, "button")
     if kind in ("sectionLeft", "sectionTime"):
@@ -123,6 +128,11 @@ def _validate_event(event: object) -> None:
 def _require_name(value: object, pattern: re.Pattern, field: str) -> None:
     if type(value) is not str or not pattern.fullmatch(value):
         raise InvalidBatch(f"Invalid {field}")
+
+
+def _validate_role(role: object, roles: set[str]) -> None:
+    if type(role) is not str or role not in roles:
+        raise InvalidBatch("Unsupported accessibility role")
 
 
 def _require_integer(event: dict, field: str, minimum: int = 0) -> int:
@@ -150,3 +160,26 @@ def _validate_geometry(point: object, viewport: object) -> None:
         # The recorder rounds pointer coordinates to the nearest whole point.
         if type(coordinate) not in (int, float) or not 0 <= coordinate <= dimension + 0.5:
             raise InvalidBatch("Point must be within the viewport")
+
+
+def _validate_layout(viewport: object, nodes: object) -> None:
+    if not isinstance(viewport, list) or len(viewport) != 2 or any(
+        type(dimension) is not int or not 0 < dimension <= MAX_VIEWPORT for dimension in viewport
+    ):
+        raise InvalidBatch("Invalid layout viewport")
+    if not isinstance(nodes, list) or len(nodes) > MAX_LAYOUT_NODES:
+        raise InvalidBatch("Invalid layout nodes")
+    viewport_width, viewport_height = viewport
+    for node in nodes:
+        if not isinstance(node, dict) or not {"role", "rect"} <= node.keys() <= {"role", "rect", "id"}:
+            raise InvalidBatch("Missing or unexpected layout node fields")
+        _validate_role(node["role"], _LAYOUT_ROLES)
+        if "id" in node:
+            _require_name(node["id"], _DECLARED_ID, "layout node id")
+        rect = node["rect"]
+        if not isinstance(rect, list) or len(rect) != 4 or any(type(value) is not int for value in rect):
+            raise InvalidBatch("Invalid layout rectangle")
+        x, y, width, height = rect
+        if (x < 0 or y < 0 or width <= 0 or height <= 0
+                or x + width > viewport_width or y + height > viewport_height):
+            raise InvalidBatch("Layout rectangle must be within the viewport")
