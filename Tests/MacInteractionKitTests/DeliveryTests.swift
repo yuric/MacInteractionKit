@@ -123,6 +123,50 @@ struct DeliveryTests {
         try await expectEmpty(delivery)
     }
 
+    @Test func aLongOutagePreservesTheHeadAndLaterEventsInOrder() async throws {
+        let clock = ManualDeliveryClock(jitter: 1)
+        let transport = DeliveryTransport(clock: clock)
+        let delivery = makeDelivery(clock, transport, batchSize: 1, retryPolicy: .untilCancelled)
+        delivery.enqueue(interaction(1))
+        var attempt = try await transport.attempts.next()
+        delivery.enqueue(interaction(2))
+        for retry in 0..<80 {
+            attempt.finish(.retry)
+            let deadline = try await clock.sleeps.next()
+            let delay = clock.now.duration(to: deadline)
+            try #require(delay == .seconds(min(1 << min(retry, 6), 60)))
+            clock.advance(by: delay)
+            attempt = try await transport.attempts.next()
+            #expect(attempt.sequences == [1])
+            #expect(delivery.pendingCount == 2)
+        }
+        attempt.finish(.accepted)
+        let following = try await transport.attempts.next()
+        #expect(following.sequences == [2])
+        following.finish(.accepted)
+        try await expectEmpty(delivery)
+        #expect(delivery.droppedCount == 0)
+        #expect(transport.maximumConcurrent == 1)
+    }
+
+    @Test func persistentRetriesStillHonorPermanentFailureAndWithdrawal() async throws {
+        let clock = ManualDeliveryClock()
+        let transport = DeliveryTransport(clock: clock)
+        let delivery = makeDelivery(clock, transport, batchSize: 1, retryPolicy: .untilCancelled)
+        delivery.enqueue(interaction(1))
+        delivery.enqueue(interaction(2))
+        let first = try await transport.attempts.next()
+        first.finish(.discard)
+        let second = try await transport.attempts.next()
+        #expect(second.sequences == [2])
+        second.finish(.retry)
+        _ = try await clock.sleeps.next()
+        delivery.cancel()
+        try await clock.cancellations.next()
+        #expect(delivery.pendingCount == 0)
+        #expect(delivery.droppedCount == 2)
+    }
+
     @Test func cancelPurgesAndSignalsAnInFlightSend() async throws {
         let clock = ManualDeliveryClock()
         let transport = DeliveryTransport(clock: clock)
@@ -175,10 +219,11 @@ struct DeliveryTests {
         _ clock: ManualDeliveryClock,
         _ transport: DeliveryTransport,
         batchSize: Int,
-        capacity: Int = 10
+        capacity: Int = 10,
+        retryPolicy: InteractionDelivery.RetryPolicy = .limited
     ) -> InteractionDelivery {
         InteractionDelivery(batchSize: batchSize, capacity: capacity, flushInterval: .seconds(10),
-                            timing: .init(now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) },
+                            retryPolicy: retryPolicy, timing: .init(now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) },
                                           jitterMultiplier: { clock.jitter }), send: { await transport.send($0) })
     }
 
