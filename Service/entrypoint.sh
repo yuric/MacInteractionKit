@@ -11,4 +11,4 @@ python manage.py prune
     done
 ) &
 
-exec gunicorn kit.wsgi:application --bind 0.0.0.0:8118 --workers 1 --threads 4
+exec gunicorn kit.wsgi:application --bind 0.0.0.0:8118 --workers 1 --threads 4 --no-control-socket
