@@ -64,7 +64,8 @@ def directory():
 
 @lru_cache(maxsize=1)
 def _stats():
-    sections = {s: dict(section=s, visits=0, clicks=0, active=0) for s in ("Library", "Editor", "Export")}
+    sections = {s: dict(section=s, visits=0, clicks=0, active=0, focused=0)
+                for s in ("Library", "Editor", "Export")}
     clicks, outcomes = Counter(), Counter()
     total = active = 0
     sessions = []
@@ -80,6 +81,7 @@ def _stats():
                 case "sectionLeft":
                     elapsed += event["activeMS"]
                     section["active"] += event["activeMS"]
+                    section["focused"] += event["keyWindowMS"]
                 case "pointerDown":
                     presses += 1
                     clicks[event["control"]] += 1
@@ -93,7 +95,8 @@ def _stats():
     def named(counter):
         return ranking([dict(control=k, count=v) for k,v in counter.most_common()], "count")
     return sessions, dict(total=number(total), sessions=number(len(sessions)), clicks=number(sum(clicks.values())),
-                          active=duration(active), focused=duration(active), controls=named(clicks), outcomes=named(outcomes),
+                          active=duration(active), focused=duration(sum(s["focused"] for s in sections.values())),
+                          controls=named(clicks), outcomes=named(outcomes),
                           sections=ranking(sorted(sections.values(), key=lambda r: -r["active"]), "active"))
 
 

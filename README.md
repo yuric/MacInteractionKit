@@ -36,7 +36,7 @@ Replace `mik_...` with the app’s write-only ingestion key. Run the app, opt in
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.2.0")
+.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.3.0")
 
 // App target dependencies
 .product(name: "MacInteractionKit", package: "MacInteractionKit")
@@ -106,6 +106,8 @@ To update the SDK in Xcode, choose **File → Packages → Update to Latest Pack
 
 The recorder observes the attached view region in an app-owned window. It skips attached sheets and does not collect typed keys, accessibility labels or values, screen pixels, or input from other apps. Connected sessions send incremental timing every 30 seconds while focused, on focus loss and when leaving a section. A closing window or terminated process can lose unsent events. Use static route and control IDs, and keep user content out of them. Use `paused: true` while a sensitive view is visible. Pass `enabled: false` when consent is withdrawn to stop recording and discard unsent events.
 
+The dashboard lists exact active and focused milliseconds for each section. Focused time includes idle time in the frontmost key window. Active time stops accruing after a minute without eligible pointer activity. The next click or other eligible activity restarts it.
+
 ### Name sections and outcomes
 
 Pass `section: route` when you want to track navigation. Give the route enum stable `String` raw values and make it conform to `CaseIterable`.
@@ -124,6 +126,10 @@ In a child view, read `@Environment(\.macInteractionOutcome) var outcome` and ca
 ## Use your own collector or inspect traces offline
 
 The Swift package can run independently of the dashboard. Create an `InteractionRecorder` with an event callback and attach it with `.recordInteractions`. Use `InteractionDelivery` for an in-memory batching queue and `InteractionBatch.request(for:to:)` for a JSON request to your own collector. See the [standalone SwiftUI example](Examples/OtherApp/Sources/OtherApp/OtherApp.swift), the [delivery API](Sources/MacInteractionKit/InteractionDelivery.swift), and the [event schema](Sources/MacInteractionKit/Interaction.swift).
+
+For a custom session gate with the hosted endpoint, use one `HostedBatchSender` per serial delivery queue. Return `.invalidBatch` only for HTTP 400 or 413 when the collector rejected the whole request. The sender isolates invalid rows, preserves the original order and resumes retries at the first unacknowledged group. Check `rejectedEventCount` for individually rejected rows. A partial rejection returns `.discard` for the logical batch, so the queue's dropped count can include recovered neighbors.
+
+By default a recorder captures only the intersection of the visible area and the attached view's bounds. For an approved window root, `InteractionRecorder(app: "myApp", captureArea: .windowContent, checkpointInterval: .seconds(5))` measures clicks in the entire content view and sends incremental focus deltas to your callback. Enable this only when all visible content is eligible. The hosted sender encodes these deltas as `sectionTime` without adding visits.
 
 Open [TraceViewer.html](Examples/TraceViewer.html) from a local checkout and load [sample-events.ndjson](sample-events.ndjson). The trace stays in the browser tab. The viewer draws pointer paths and presses on a schematic viewport using the recorded coordinates.
 

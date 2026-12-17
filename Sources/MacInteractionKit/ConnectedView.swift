@@ -109,7 +109,8 @@ private final class ConnectedScope {
         init(configuration: ConnectedConfiguration) {
             self.configuration = configuration
             let transport = ConnectedTransport(configuration: configuration)
-            let delivery = InteractionDelivery(send: { await transport.send($0) })
+            let sender = HostedBatchSender { try await transport.post($0) }
+            let delivery = InteractionDelivery(send: { await sender.send($0) })
             self.delivery = delivery
             recorder = InteractionRecorder { [weak delivery] event in
                 delivery?.enqueue(event)

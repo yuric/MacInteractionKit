@@ -89,8 +89,11 @@ private let key = "mik_" + String(repeating: "aZ8_-", count: 6) + "b9"
 
 @Test func connectedTransportRetriesOnlyTransientStatuses() {
     #expect(ConnectedTransport.result(for: 204) == .accepted)
-    for status in [200, 301, 307, 400, 401, 403, 413, 422] {
+    for status in [200, 301, 307, 401, 403, 422] {
         #expect(ConnectedTransport.result(for: status) == .discard)
+    }
+    for status in [400, 413] {
+        #expect(ConnectedTransport.result(for: status) == .invalidBatch)
     }
     for status in [408, 429, 500, 503, 599] {
         #expect(ConnectedTransport.result(for: status) == .retry)
@@ -136,4 +139,44 @@ private func decode(_ data: Data) throws -> [Interaction] {
         #expect(ConnectedTransport.retryDelay(status: 429, seconds: invalid) == nil)
     }
     #expect(ConnectedTransport.retryDelay(status: 204, seconds: "60") == nil)
+}
+
+private actor RejectionProbe {
+    var accepted: [Int] = []
+    var attempts: [[Int]] = []
+    private var interrupted = false
+
+    func post(_ body: Data) throws -> HostedBatchSender.Response {
+        let numbers = try decode(body).map(\.sequence)
+        attempts.append(numbers)
+        guard !numbers.contains(47) else { return .invalidBatch }
+        if numbers.first == 48 && !interrupted {
+            interrupted = true
+            return .retry
+        }
+        accepted += numbers
+        return .accepted
+    }
+}
+
+@Test func rejectedRowCannotDiscardNeighboursOrDuplicateAcceptedPrefixes() async throws {
+    let rows = (43...53).map { interaction($0, controls: []) }
+    let server = RejectionProbe()
+    let sender = HostedBatchSender { try await server.post($0) }
+    #expect(await sender.send(rows) == .retry)
+    #expect(await sender.send(rows) == .discard)
+    #expect(await server.accepted == Array(43...53).filter { $0 != 47 })
+    #expect(await sender.rejectedEventCount == 1)
+    #expect(await server.attempts.first == Array(43...53))
+}
+
+@Test func rejectedCredentialsDoNotFanOutRequests() async {
+    let rows = (43...53).map { interaction($0, controls: []) }
+    let server = RejectionProbe()
+    let sender = HostedBatchSender { body in
+        _ = try await server.post(body)
+        return .discard
+    }
+    #expect(await sender.send(rows) == .discard)
+    #expect(await server.attempts.count == 1)
 }

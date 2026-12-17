@@ -30,14 +30,18 @@
   </svg>
   <div class="spread dates">{% for p in chart.labels %}<span>{{ p.label }}</span>{% endfor %}</div></div>
   <div class="rankings"><article class="panel"><h2>Active time by section</h2>
-    {% for item in sections %}<div class="bar"><b>{{ item.section }}</b><strong>{{ item.value }}</strong><span style="width:{{ item.width }}%"></span><small>{{ item.visits }} visits · {{ item.clicks }} clicks</small></div>{% endfor %}
+    {% for item in sections %}
+    <div class="bar"><b>{{ item.section }}</b><strong>{{ item.value }}</strong><span style="width:{{ item.width }}%"></span>
+      <small>{{ item.visits }} visit{{ item.visits|pluralize }} · {{ item.clicks }} click{{ item.clicks|pluralize }}<br>
+        Active {{ item.active_ms }} ms · Focused {{ item.focused_ms }} ms</small></div>
+    {% endfor %}
   </article>
   <article class="panel"><h2>Clicks by control</h2>
     {% for item in controls %}{% include 'rank.html' %}{% empty %}<p>Name buttons with <code>.interactionID()</code> to see them here.</p>{% endfor %}</article>
   <article class="panel"><h2>Outcomes</h2>
     {% for item in outcomes %}{% include 'rank.html' %}{% empty %}<p><a href="{% url 'docs' %}#routes">Record outcomes</a> like saves and failures to count results.</p>{% endfor %}</article>
   </div>
-  <p class="hint">{{ focused }} of measured key-window time. Active time excludes long idle periods and updates when an interval ends. Rankings show up to 100 items.</p>
+  <p class="hint">{{ focused }} of measured focused time across sessions. Active time excludes long idle periods while a window has focus. Both update when a measured interval ends. Rankings show up to 100 items.</p>
   <div class="panel recordings"><h2>Recordings</h2>
     <div class="scroll"><table><thead><tr><th>Session</th><th>Last event (UTC)</th><th>Build</th><th>Elapsed</th><th>Active</th><th>Clicks</th><th>Events</th></tr></thead>
     <tbody>{% for row in rows %}<tr><td><a class="more" href="{% if demo %}{% url 'demo_recording' row.recording %}{% else %}{% url 'recording' project.pk row.recording %}{% endif %}" aria-label="Replay {{ row.short }}"><span class="play"></span>{{ row.short }}</a></td><td>{{ row.latest|date:"M j, H:i" }}</td><td>{{ row.build_id }}</td><td>{{ row.duration }}</td><td>{{ row.engaged }}</td><td>{{ row.clicks }}</td><td>{{ row.count }}</td></tr>{% endfor %}</tbody></table></div>

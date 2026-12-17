@@ -71,13 +71,14 @@ struct ConnectedBodies {
     private static let suffix = Data("]}".utf8)
     private static let comma: UInt8 = 44
 
-    var chunks: [Data] = []
+    var groups: [ArraySlice<Data>] = []
+    var chunks: [Data] { groups.map(Self.body) }
     var discardedEvent = false
 
     init(_ events: [Interaction]) {
         let encoder = JSONEncoder()
-        var body = Self.prefix
-        var count = 0
+        var rows: [Data] = []
+        var size = Self.prefix.count + Self.suffix.count
         for event in events {
             guard event.viewport.map({ $0.width <= Self.maxViewport && $0.height <= Self.maxViewport }) ?? true,
                   let encoded = try? Self.encode(event, with: encoder),
@@ -85,21 +86,25 @@ struct ConnectedBodies {
                 discardedEvent = true
                 continue
             }
-            let extraBytes = (count > 0 ? 1 : 0) + encoded.count + Self.suffix.count
-            if count == Self.maxEvents || body.count + extraBytes > Self.maxBytes {
-                body.append(Self.suffix)
-                chunks.append(body)
-                body = Self.prefix
-                count = 0
+            if rows.count == Self.maxEvents || size + encoded.count + 1 > Self.maxBytes {
+                if !rows.isEmpty { groups.append(rows[...]) }
+                rows = []
+                size = Self.prefix.count + Self.suffix.count
             }
-            if count > 0 { body.append(Self.comma) }
-            body.append(encoded)
-            count += 1
+            size += encoded.count + (rows.isEmpty ? 0 : 1)
+            rows.append(encoded)
         }
-        if count > 0 {
-            body.append(Self.suffix)
-            chunks.append(body)
+        if !rows.isEmpty { groups.append(rows[...]) }
+    }
+
+    static func body(_ rows: ArraySlice<Data>) -> Data {
+        var body = prefix
+        for (index, row) in rows.enumerated() {
+            if index > 0 { body.append(comma) }
+            body.append(row)
         }
+        body.append(suffix)
+        return body
     }
 
     private static func encode(_ event: Interaction, with encoder: JSONEncoder) throws -> Data {
@@ -121,20 +126,8 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 actor ConnectedTransport {
-    private struct BatchID: Equatable {
-        let recording: UUID
-        let sequence: Int
-    }
-
-    private struct PendingBatch {
-        let id: BatchID
-        var chunks: ArraySlice<Data>
-        var discardedEvent: Bool
-    }
-
     private let configuration: ConnectedConfiguration
     private let session: URLSession
-    private var pending: PendingBatch?
     private var retryAfter: ContinuousClock.Instant?
 
     init(configuration: ConnectedConfiguration) {
@@ -153,46 +146,7 @@ actor ConnectedTransport {
         session.invalidateAndCancel()
     }
 
-    // InteractionDelivery calls this serially and retries the same logical batch.
-    // Keep the failed chunk at the head so accepted chunks are never sent again.
-    func send(_ events: [Interaction]) async -> DeliveryResult {
-        guard !Task.isCancelled, let first = events.first else { return .discard }
-        let id = BatchID(recording: first.recording, sequence: first.sequence)
-        var batch: PendingBatch
-        if let pending, pending.id == id {
-            batch = pending
-        } else {
-            let bodies = ConnectedBodies(events)
-            batch = PendingBatch(id: id, chunks: bodies.chunks[...], discardedEvent: bodies.discardedEvent)
-        }
-        pending = nil
-
-        while let body = batch.chunks.first {
-            do {
-                try Task.checkCancellation()
-                let result = try await post(body)
-                try Task.checkCancellation()
-                switch result {
-                case .retry:
-                    pending = batch
-                    return .retry
-                case .discard:
-                    batch.discardedEvent = true
-                case .accepted:
-                    break
-                }
-            } catch {
-                guard !Task.isCancelled else { return .discard }
-                pending = batch
-                return .retry
-            }
-            batch.chunks.removeFirst()
-        }
-
-        return batch.discardedEvent ? .discard : .accepted
-    }
-
-    private func post(_ body: Data) async throws -> DeliveryResult {
+    func post(_ body: Data) async throws -> HostedBatchSender.Response {
         if let deadline = retryAfter {
             try await ContinuousClock().sleep(until: deadline)
             retryAfter = nil
@@ -221,9 +175,10 @@ actor ConnectedTransport {
         return .seconds(min(value, 3600))
     }
 
-    static func result(for status: Int) -> DeliveryResult {
+    static func result(for status: Int) -> HostedBatchSender.Response {
         switch status {
         case 204: .accepted
+        case 400, 413: .invalidBatch
         case 408, 429, 500...599: .retry
         default: .discard
         }
