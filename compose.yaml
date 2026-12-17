@@ -1,0 +1,21 @@
+services:
+  kit:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MIK_PORT:-8118}:8118"
+    environment:
+      MIK_URL: "${MIK_URL:-http://localhost:${MIK_PORT:-8118}}"
+      MIK_DATA: /data
+      MIK_RETENTION_DAYS: "${MIK_RETENTION_DAYS:-14}"
+      MIK_MAX_EVENTS: "${MIK_MAX_EVENTS:-500000}"
+      MIK_MIN_FREE_MB: "${MIK_MIN_FREE_MB:-256}"
+      MIK_MAX_DB_MB: "${MIK_MAX_DB_MB:-4096}"
+      MIK_MAX_APPS: "${MIK_MAX_APPS:-10}"
+      MIK_SIGNUP: "${MIK_SIGNUP:-open}"
+    volumes:
+      - kit-data:/data
+
+volumes:
+  kit-data:

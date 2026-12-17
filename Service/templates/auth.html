@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{% if creating %}Create account{% else %}Sign in{% endif %} · MacInteractionKit{% endblock %}
+{% block content %}
+<div class="stage"><section class="panel formbox">
+  {% if closed %}<h1>Registration is closed.</h1><p>Ask the owner of this server for access.</p><a class="btn" href="{% url 'login' %}">Sign in</a>
+  {% else %}
+  <h1>{% if creating %}Create an account{% else %}Welcome back{% endif %}</h1>
+  <p>{% if creating %}Choose a username and a unique password of at least 8 characters. Save both, as there’s no email recovery.{% else %}Sign in to see your apps and recordings.{% endif %}</p>
+  {% if not hosted %}<p class="instance">On this server · {{ site }}</p>{% endif %}
+  <form method="post">{% csrf_token %}{% include 'fields.html' %}
+    <button class="btn" type="submit">{% if creating %}Create account{% else %}Sign in{% endif %}</button>
+  </form>
+  {% if creating %}<p>Already registered? <a href="{% url 'login' %}">Sign in</a></p>
+  {% elif registration %}<p>New here? <a href="{% url 'signup' %}">Create an account</a></p>{% endif %}
+  <a href="{% url 'privacy' %}">How we handle data →</a>
+  {% endif %}
+</section></div>{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}My apps · MacInteractionKit{% endblock %}
+{% block content %}<section class="wrap space">
+  <div class="spread"><h1>My apps</h1><a href="{% url 'new_project' %}" class="btn">+ Register app</a></div>
+  <p>{{ site }} · {{ retention }} days of history</p>
+  <div class="tiles">{% for project in projects %}
+    <article class="panel">
+      <h2><a href="{% url 'dashboard' project.pk %}">{{ project.name }}</a></h2>
+      <p>{{ project.count }} recording{{ project.count|pluralize }} · {% if project.last %}Last event {{ project.last|timesince }} ago{% else %}Waiting for events{% endif %}</p>
+      <div class="actions"><a href="{% url 'dashboard' project.pk %}">Dashboard →</a><a href="{% url 'setup' project.pk %}">App settings</a></div>
+    </article>{% empty %}
+    <article class="panel"><h2>Connect a Mac app.</h2><p>Register your app to get its write-only key and Swift snippet.</p><a href="{% url 'demo' %}">Explore sample analytics →</a></article>
+  {% endfor %}</div>
+</section>{% endblock %}

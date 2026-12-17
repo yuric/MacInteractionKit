@@ -1,0 +1,6 @@
+{$MIK_URL} {
+	reverse_proxy kit:8118 {
+		header_up X-Forwarded-Proto https
+		header_up X-Real-IP {remote_host}
+	}
+}

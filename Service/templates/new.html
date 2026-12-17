@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Register app · MacInteractionKit{% endblock %}
+{% block content %}<div class="stage"><section class="panel formbox">
+  <h1>Register your app</h1><p>Choose a name for your dashboard. We’ll generate a unique key for this app on {{ site }}.</p>
+  <form method="post">{% csrf_token %}
+  <div class="field"><label for="name">App name</label><input id="name" name="name" maxlength="80" placeholder="My Mac app" required autofocus>
+    {% if error %}<p class="errors">{{ error }}</p>{% endif %}</div>
+  <button class="btn">Register app</button></form><a href="{% url 'apps' %}">← My apps</a>
+</section></div>{% endblock %}

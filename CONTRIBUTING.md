@@ -7,3 +7,7 @@ the sample, documentation and tests in sync. Run `swift test`,
 Use synthetic data only. Do not add capture of key input, free-form labels,
 screens or data from other applications. See [SECURITY.md](SECURITY.md)
 for private reports. Contributions are under the [MIT license](LICENSE).
+
+For connected capture run `python3 verify_service.py`. For dashboard or ingestion
+changes run the [service checks](Service/README.md#development-checks) and test
+one local registration through first replay. Use only synthetic events.

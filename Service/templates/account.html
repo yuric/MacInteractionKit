@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Account · MacInteractionKit{% endblock %}
+{% block content %}<section class="wrap narrow space">
+<a href="{% url 'apps' %}">← My apps</a><h1>Account</h1><p>Signed in as <strong>{{ user.username }}</strong> on {{ site }}</p>
+<div class="panel"><h2>Change password</h2>
+<form method="post">{% csrf_token %}{% include 'fields.html' %}<button class="btn">Save password</button></form></div>
+<details class="panel"><summary>Delete account</summary>
+<p>Permanently remove your account, apps and all recordings on this server. Export any data you need first.</p>
+<form method="post" action="{% url 'delete_account' %}">{% csrf_token %}<div class="field"><label for="password">Confirm your current password</label><input type="password" id="password" name="password" autocomplete="current-password" required></div>
+<button class="btn danger">Delete my account and data</button></form></details>
+</section>{% endblock %}

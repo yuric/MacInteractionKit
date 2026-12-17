@@ -58,3 +58,32 @@ import Testing
     #expect(timing.key == 305_000)
     #expect(timing.active == 175_000)
 }
+
+@Test func checkpointsPreserveIdleCutoffAndReportOnlyNewTime() {
+    var interval = Interval()
+    interval.setFocused(true, at: 0)
+
+    #expect(interval.checkpoint(at: 30) == (30_000, 30_000))
+    #expect(interval.checkpoint(at: 60) == (30_000, 30_000))
+    #expect(interval.checkpoint(at: 90) == (30_000, 0))
+
+    interval.activity(at: 100)
+    #expect(interval.checkpoint(at: 120) == (30_000, 20_000))
+    interval.setFocused(false, at: 130)
+    #expect(interval.checkpoint(at: 130) == (10_000, 10_000))
+    interval.activity(at: 140)
+    #expect(interval.checkpoint(at: 145) == (0, 0))
+
+    interval.setFocused(true, at: 150)
+    #expect(interval.checkpoint(at: 170) == (20_000, 20_000))
+    #expect(interval.finish(at: 200) == (30_000, 30_000))
+    #expect(interval.checkpoint(at: 200) == (0, 0))
+}
+
+@Test func checkpointRoundingDoesNotDoubleCountShortIntervals() {
+    var interval = Interval()
+    interval.setFocused(true, at: 0)
+    #expect(interval.checkpoint(at: 0.0006) == (1, 1))
+    #expect(interval.checkpoint(at: 0.0012) == (0, 0))
+    #expect(interval.finish(at: 0.0018) == (1, 1))
+}

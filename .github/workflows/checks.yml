@@ -23,3 +23,31 @@ jobs:
           git archive --prefix=MacInteractionKit-release/ HEAD | tar -x -C "$RUNNER_TEMP"
           swift build --package-path "$RUNNER_TEMP/MacInteractionKit-release/Examples/OtherApp" \
             -c release -Xswiftc -warnings-as-errors
+      - name: Exercise connected SDK with two loopback services
+        run: python3 verify_service.py
+  service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate packaging and launch an isolated service
+        run: |
+          MIK_URL=https://example.org docker compose -f compose.yaml -f compose.https.yaml config --quiet
+          docker compose up -d --build --wait --wait-timeout 120
+      - name: Check schema, owner isolation, analytics and retention
+        run: |
+          docker compose exec -T kit python manage.py makemigrations --check --dry-run
+          docker compose exec -T kit python manage.py test
+          docker compose exec -T -e MIK_URL=https://example.org -e MIK_HSTS_SUBDOMAINS=1 -e MIK_HSTS_PRELOAD=1 kit python manage.py check --deploy --fail-level WARNING
+      - name: Verify the demo, assets and service backup
+        run: |
+          for route in '' demo/ docs/ privacy/ signup/ static/kit/site.css static/kit/replay.js static/kit/brand.svg; do
+            curl --fail --silent --show-error "http://localhost:8118/$route" -o /dev/null
+          done
+          node --check Service/static/kit/replay.js
+          node --check Service/static/kit/site.js
+          docker compose exec -T kit python manage.py backup | tar -tzf - | grep -x 'service.sqlite3'
+      - if: always()
+        run: docker compose down --volumes

@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!sample-events.ndjson
+!Service/entrypoint.sh
+!Service/manage.py
+!Service/requirements.txt
+!Service/kit/**/*.py
+!Service/static/**/*.css
+!Service/static/**/*.js
+!Service/static/**/*.svg
+!Service/static/**/*.webp
+!Service/templates/**/*.html

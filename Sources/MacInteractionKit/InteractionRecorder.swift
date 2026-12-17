@@ -7,6 +7,7 @@ public final class InteractionRecorder {
     private let app: String
     private let build: String
     private let emit: (Interaction) -> Void
+    private let checkpointInterval: Duration?
     private var recording = UUID()
     private let origin = SuspendingClock.now
     private var start: TimeInterval = 0
@@ -23,12 +24,24 @@ public final class InteractionRecorder {
     private var movement = false
     private var axReady = false
     private var cancelled = false
+    private var checkpointTask: Task<Void, Never>?
 
     public init(app: StaticString, receive: @escaping @MainActor (Interaction) -> Void) {
         self.app = app.description
         self.build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
         self.emit = receive
+        checkpointInterval = nil
     }
+
+    init(receive: @escaping @MainActor (Interaction) -> Void) {
+        app = Bundle.main.bundleIdentifier.flatMap { ProductName.checked($0, maxLength: 160) } ?? "app"
+        build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+            .flatMap { ProductName.checked($0, maxLength: 160) } ?? "dev"
+        emit = receive
+        checkpointInterval = .seconds(30)
+    }
+
+    deinit { checkpointTask?.cancel() }
 
     private var now: TimeInterval {
         let span = origin.duration(to: .now).components
@@ -107,6 +120,8 @@ public final class InteractionRecorder {
 
     private func stop() {
         // Detachment also covers withdrawal. Never flush a final event after consent ends.
+        checkpointTask?.cancel()
+        checkpointTask = nil
         section = nil
         currentControls = []
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -146,8 +161,34 @@ public final class InteractionRecorder {
 
     private func updateFocus() {
         guard let w = observed else { return }
-        interval.setFocused(NSApp.isActive && w.isKeyWindow && w.isVisible && !w.isMiniaturized
-                            && w.attachedSheet == nil, at: now)
+        let focused = NSApp.isActive && w.isKeyWindow && w.isVisible && !w.isMiniaturized
+            && w.attachedSheet == nil
+        let time = now
+        interval.setFocused(focused, at: time)
+        guard let checkpointInterval else { return }
+        if !focused {
+            guard let checkpointTask else { return }
+            checkpointTask.cancel()
+            self.checkpointTask = nil
+            emitCheckpoint(at: time)
+        } else if checkpointTask == nil {
+            checkpointTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: checkpointInterval, clock: SuspendingClock())
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    self.emitCheckpoint(at: self.now)
+                }
+            }
+        }
+    }
+
+    private func emitCheckpoint(at time: TimeInterval) {
+        let duration = interval.checkpoint(at: time)
+        if duration.key > 0 { send(.sectionLeft, duration: duration, checkpoint: true) }
     }
 
     private func observe(_ e: NSEvent) {
@@ -196,13 +237,14 @@ public final class InteractionRecorder {
 
     private func send(_ kind: Interaction.Kind, catalog: [String]? = nil, controls: [String]? = nil,
                       role: String? = nil, control: String? = nil,
-                      point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil, duration: (key: Int, active: Int)? = nil) {
+                      point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil,
+                      duration: (key: Int, active: Int)? = nil, checkpoint: Bool = false) {
         guard let section else { return }
         sequence += 1
         emit(Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
                          elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
                          catalog: catalog, controls: controls, role: role, control: control, point: point, viewport: size, button: button,
-                         keyWindowMS: duration?.key, activeMS: duration?.active))
+                         keyWindowMS: duration?.key, activeMS: duration?.active, isTimingCheckpoint: checkpoint))
     }
 }
 
@@ -215,14 +257,8 @@ struct Attachment: NSViewRepresentable {
     let paused: Bool
     func makeNSView(context: Context) -> AttachmentView { AttachmentView() }
     func updateNSView(_ view: AttachmentView, context: Context) {
-        if view.recorder !== recorder { view.recorder?.disconnect(view) }
-        view.recorder = recorder
-        if paused, view.section != nil { recorder?.finish() }
-        view.section = section
-        view.catalog = catalog
-        view.controls = controls
-        view.movement = movement
-        view.refresh()
+        view.configure(recorder: recorder, section: section, catalog: catalog, controls: controls,
+                       movement: movement, paused: paused)
     }
     static func dismantleNSView(_ view: AttachmentView, coordinator: ()) {
         view.recorder?.disconnect(view)
@@ -236,7 +272,24 @@ final class AttachmentView: NSView {
     var catalog: [String] = []
     var controls: [String] = []
     var movement = false
+    var windowChanged: ((AttachmentView) -> Void)?
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowChanged?(self)
+        refresh()
+    }
     func refresh() { recorder?.connect(self, section: section, movement: movement) }
+
+    func configure(recorder: InteractionRecorder?, section: String?, catalog: [String],
+                   controls: [String], movement: Bool, paused: Bool) {
+        if self.recorder !== recorder { self.recorder?.disconnect(self) }
+        if paused, self.section != nil { recorder?.finish() }
+        self.recorder = recorder
+        self.section = section
+        self.catalog = catalog
+        self.controls = controls
+        self.movement = movement
+        refresh()
+    }
 }

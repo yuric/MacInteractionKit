@@ -1,0 +1,128 @@
+"""Verify the public SwiftUI modifier against two local HTTP origins."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import threading
+import time
+
+from Service.kit.validation import parse_batch
+
+root = Path(__file__).resolve().parent
+args = ["--scratch-path", os.environ["BUILD_ROOT"]] if "BUILD_ROOT" in os.environ else []
+build = ["swift", "build", *args, "-j", "4", "-Xswiftc", "-warnings-as-errors"]
+subprocess.run(build, cwd=root, check=True)
+bin_dir = Path(subprocess.check_output(build + ["--show-bin-path"], cwd=root, text=True).strip())
+received = []
+lock = threading.Lock()
+
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 128 * 1024:
+            self.send_error(400)
+            return
+        data = self.rfile.read(size)
+        parse_batch(data)
+        body = json.loads(data)
+        auth = self.headers.get("Authorization")
+        port = self.server.server_port
+        last_event = body["events"][-1]
+        marker = None
+        with lock:
+            origin_attempts = sum(1 for item in received if item[0] == port)
+            attempts = sum(1 for item in received if item[0] == port and item[2] == auth)
+            received.append((port, self.path, auth, self.headers.get("Content-Type"), self.headers.get("Cookie"), body))
+        if port == first.server_port:
+            marker = f"original-entry-{origin_attempts + 1}"
+        elif auth == success_key and last_event["kind"] == "sectionLeft" and last_event["sequence"] == 44:
+            marker = "approved-close"
+        elif auth == timing_key and attempts < 4:
+            marker = ["timing-entry", "timing-checkpoint", "timing-left", "timing-resumed"][attempts]
+
+        if auth == redirect_key:
+            marker = "redirect-request-received"
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{first.server_port}/never")
+        elif auth == withdrawn_key:
+            (receipts / "withdrawn-request-received").touch()
+            time.sleep(0.8)
+            self.send_response(429)
+        elif port == second.server_port and auth == success_key and attempts == 0:
+            self.send_response(429)
+            self.send_header("Set-Cookie", "should_not_send=x; Path=/")
+        else:
+            self.send_response(204)
+        try:
+            self.end_headers()
+        except BrokenPipeError:
+            # The revocation case deliberately cancels its in-flight request.
+            return
+        if marker:
+            (receipts / marker).touch()
+
+    def log_message(self, *args):
+        pass
+
+
+original_key = "Bearer mik_" + "a" * 32
+success_key = "Bearer mik_" + "b" * 32
+redirect_key = "Bearer mik_" + "c" * 32
+withdrawn_key = "Bearer mik_" + "d" * 32
+timing_key = "Bearer mik_" + "e" * 32
+with TemporaryDirectory(prefix="mik-check-") as marker_dir, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as first, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as second:
+    receipts = Path(marker_dir)
+    for server in (first, second):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        result = subprocess.run([bin_dir / "CaptureCheck", "--connected", str(first.server_port), str(second.server_port),
+                                 receipts],
+                                capture_output=True, cwd=root, text=True, timeout=25)
+    finally:
+        first.shutdown()
+        second.shutdown()
+
+if result.returncode:
+    raise SystemExit(result.stderr[:2400])
+assert all(path == "/v1/batch" for _, path, *_ in received), "Wrong route or redirected request"
+assert all(content_type == "application/json" and cookie is None for _, _, _, content_type, cookie, _ in received)
+assert "PRIVATE" not in json.dumps(received)
+original = [item for item in received if item[0] == first.server_port]
+assert [item[2] for item in original] == [original_key, original_key, success_key]
+assert [[event["kind"] for event in item[-1]["events"]] for item in original] == [["sectionEntered"]] * 3
+assert len({item[-1]["events"][0]["recording"] for item in original}) == 3
+direct = [item for item in received if item[0] == second.server_port]
+assert {item[2] for item in direct} == {success_key, redirect_key, withdrawn_key, timing_key}
+for key in (redirect_key, withdrawn_key):
+    assert [[event["kind"] for event in item[-1]["events"]] for item in direct if item[2] == key] == [["sectionEntered"]]
+successful = [item[-1]["events"] for item in direct if item[2] == success_key]
+assert successful[0] == successful[1], "Retry changed the batch"
+events = [event for batch in successful[1:] for event in batch]
+assert [event["kind"] for event in events] == [
+    "sectionEntered", "pointerDown", "sectionLeft", "sectionEntered", "pointerDown", "outcome",
+    "sectionLeft", "sectionEntered",
+] + ["pointerDown"] * 42 + ["sectionLeft"]
+assert [event["section"] for event in events] == ["board"] * 3 + ["reports"] * 48
+assert events[0]["catalog"] == ["board", "reports"]
+assert events[1]["control"] == "connected.action"
+assert events[5]["control"] == "connected.confirmed"
+assert [event["sequence"] for event in events] == list(range(1, 8)) + list(range(1, 45))
+assert events[0]["recording"] != events[7]["recording"]
+timing = [event for item in direct if item[2] == timing_key for event in item[-1]["events"]]
+assert all(event["section"] == "app" for event in timing)
+assert [event["kind"] for event in timing] == [
+    "sectionEntered", "sectionTime", "sectionLeft", "sectionEntered",
+]
+assert timing[0]["catalog"] == ["app"]
+assert timing[0]["recording"] == timing[1]["recording"] == timing[2]["recording"]
+assert [event["sequence"] for event in timing[:4]] == [1, 2, 3, 1]
+for event in timing[1:3]:
+    assert 0 < event["activeMS"] == event["keyWindowMS"]
+assert timing[1]["keyWindowMS"] + timing[2]["keyWindowMS"] < timing[2]["elapsedMS"]
+print(result.stdout.strip())
+print("PASS. Consent, key and host switches, pause, focus timing, retry, cancellation, cookies and redirects.")

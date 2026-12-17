@@ -1,0 +1,65 @@
+{% extends "base.html" %}{% load static %}
+{% block head %}{% include "player_head.html" %}<link rel="preload" href="{% static 'kit/cursor.webp' %}" as="image">{% endblock %}
+{% block content %}
+<div class="hero"><div class="wrap">
+  <div class="intro">
+    <p class="eyebrow">Analytics for native Mac apps</p>
+    <h1>Every click.<br><span class="shine">In context.</span></h1>
+    <p class="lede">See where people click, how long they stay, and where they get stuck. Replay the journey with a single SwiftUI modifier.</p>
+    <div class="actions"><a class="btn" href="#start">Get started</a><a class="more" href="{% url 'demo' %}"><span class="play" aria-hidden="true"></span>Explore the demo</a></div>
+  </div>
+  <img class="hero-art" src="{% static 'kit/cursor.webp' %}" fetchpriority="high" alt="" width="1536" height="1024">
+</div></div>
+<section class="cinema wrap reveal">
+  <p class="eyebrow">Session replay</p>
+  <h2>Follow the cursor.<br><span>Leave the screen private.</span></h2>
+  <p class="lede">Step through a sample editing session. The player draws clicks and optional pointer paths on a grid using the original timing and window dimensions. No screenshots, keystrokes or video files.</p>
+  <div class="wall">
+    <div class="window"><div class="traffic"><i></i><i></i><i></i><b>Luma &nbsp; / &nbsp; Sample recording</b></div>
+    {% include 'player.html' with events=preview %}</div>
+  </div>
+  <a class="more" href="{% url 'demo' %}">Browse all sample sessions <span aria-hidden="true">→</span></a>
+</section>
+<section class="story wrap reveal">
+  <div><p class="eyebrow">Usage analytics</p><h2>Find the<br><span class="shine">friction.</span></h2>
+    <p class="lede">Are people spending time in the editor or struggling to save? Compare active time by section. Count successful exports and failed attempts with outcomes you define.</p>
+    <a class="more" href="{% url 'demo' %}">See the dashboard →</a>
+  </div>
+  <div class="feature">
+    <div class="mock panel"><div class="spread"><b>Active time</b><small>Sample app</small></div>
+      <div class="big">4h 32m</div>
+      <div class="bar"><b>Editor</b><strong>2h 23m</strong><span style="width:100%"></span></div>
+      <div class="bar"><b>Library</b><strong>1h 27m</strong><span style="width:61%"></span></div>
+      <div class="bar"><b>Export</b><strong>42m</strong><span style="width:29%"></span></div>
+    </div>
+  </div>
+</section>
+<section class="story reverse wrap reveal">
+  <div><p class="eyebrow">Swift Package Manager</p><h2>One modifier.<br><span class="shine">Built in.</span></h2>
+    <p class="lede">Attach to a window’s root view. New buttons enter the click stream automatically. Pass your route enum for tab timing and add stable IDs where names matter.</p>
+    <a class="more" href="{% url 'docs' %}">Read the integration guide →</a>
+  </div>
+  <div class="panel editor"><div class="traffic"><i></i><i></i><i></i><b>Workspace.swift</b></div>
+<pre><em>import</em> SwiftUI
+<em>import</em> MacInteractionKit
+
+Workspace()
+    .<strong>macInteractionKit</strong>(
+        <span>"mik_…"</span>,
+        section: route,
+        enabled: consent
+    )</pre></div>
+</section>
+<section id="start" class="wrap reveal">
+  <p class="eyebrow">Open source · MIT licensed</p>
+  <h2>Choose where your data lives.</h2>
+  <div class="choices">
+    <article class="panel"><h3>Use the hosted service</h3>
+    <p>Register an app, copy your generated Swift snippet, and sign in to view your recordings from any Mac.</p>
+    <a class="btn" href="{% if hosted %}{% url 'signup' %}{% else %}https://macinteractionkit.ageoflever.com/signup/{% endif %}">Start hosted <span aria-hidden="true">↗</span></a></article>
+    <article class="panel"><h3>Run it yourself</h3>
+    <p>Get the same dashboard and player on your Mac or your own server. No external account or software fee.</p>
+    <a class="btn alt" href="{% url 'docs' %}#self-host">Self-host with Docker →</a></article>
+  </div>
+</section>
+{% endblock %}

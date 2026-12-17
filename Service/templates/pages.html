@@ -1,0 +1,5 @@
+{% if page.has_other_pages %}<nav class="pager" aria-label="Pages">
+{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if periods %}&amp;days={{ days }}&amp;build={{ build|urlencode }}{% endif %}">← Previous</a>{% endif %}
+<span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+{% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if periods %}&amp;days={{ days }}&amp;build={{ build|urlencode }}{% endif %}">Next →</a>{% endif %}
+</nav>{% endif %}

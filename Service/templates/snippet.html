@@ -1,0 +1,7 @@
+<p>Add <code>import MacInteractionKit</code> and paste this on the root view of each eligible window. Replace <code>consent</code> with your app’s Boolean opt-in setting. Default it to false.</p>
+<div class="source"><button class="text" data-copy="swift">Copy</button>
+<pre id="swift">.macInteractionKit(
+    "{{ project.key|default:'mik_...' }}",
+    enabled: consent{% if not hosted %},
+    server: URL(string: "{{ site }}")!{% endif %}
+)</pre></div>

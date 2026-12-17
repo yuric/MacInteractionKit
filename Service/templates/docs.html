@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Integration guide · MacInteractionKit{% endblock %}
+{% block content %}<article class="wrap narrow space guide">
+<p class="eyebrow">Documentation</p><h1>From Xcode to replay.</h1>
+<p class="lede">Each app gets a dashboard, a write-only key, and a Swift snippet. Use the same SDK with either deployment.</p>
+<div class="actions"><a href="#connect">Connect an app ↓</a><a href="#self-host">Self-host ↓</a><a href="#update">Update ↓</a></div>
+<h2 id="connect">1. Register your app</h2>
+<p>{% if hosted %}<a href="{% url 'signup' %}">Create an account</a> or <a href="{% url 'new_project' %}">register another app</a>.{% else %}On <b>{{ site }}</b>, {% if registration %}<a href="{% url 'signup' %}">create an account</a> or {% endif %}<a href="{% url 'new_project' %}">register an app</a>.{% endif %} Enter a display name. Keep the setup page open for your key and a connection check.</p>
+<h2>2. Install MacInteractionKit</h2>{% include "package.html" %}
+<h2>3. Attach the recorder</h2>{% include "snippet.html" %}
+<p>Use the full key from App settings in place of <code>mik_...</code>. Launch your app and opt in. Click inside the window, change focus, and keep the app running for at least 10 seconds. The dashboard shows your first session when the batch arrives.</p>
+<h2 id="routes">Go beyond clicks</h2>
+<p>For automatic timing as people change tabs, pass the current route from a <code>String, CaseIterable</code> enum. Add <code>movement: true</code> only if your users agree to pointer paths. Pause on sensitive screens.</p>
+<div class="source"><button class="text" data-copy="route">Copy</button>
+<pre id="route">enum Route: String, CaseIterable {
+    case library, editor, export
+}
+
+// Attach to an existing root view.
+.macInteractionKit(
+    "mik_...", section: route, enabled: consent,
+    movement: includePointerPaths, paused: isSensitive{% if not hosted %},
+    server: URL(string: "{{ site }}")!{% endif %}
+)</pre></div>
+<p>Unnamed clicks have coordinates and sometimes a role. Use <code>.interactionID("export.png")</code> on a button to group clicks under a stable name. Use the outcome inside a descendant view after a result is known.</p>
+<div class="source"><pre>@Environment(\.macInteractionOutcome) private var outcome
+
+// After the export succeeds
+outcome("export.saved")</pre></div>
+<p>Use static identifiers with at most 64 letters, numbers, dots, underscores or hyphens. Keep account names, document titles and other user content out of identifiers. The app can declare up to 512 sections and 512 controls per inventory.</p>
+<h2 id="self-host">Run the service yourself</h2>
+<p>Install Docker with the current Compose plugin. Clone the MIT-licensed project or <a href="https://github.com/yuric/MacInteractionKit/archive/refs/heads/main.zip">download the ZIP</a> and run the last command from the extracted directory.</p>
+<div class="source"><button class="text" data-copy="docker">Copy</button>
+<pre id="docker">git clone https://github.com/yuric/MacInteractionKit.git
+cd MacInteractionKit
+docker compose up -d --build</pre></div>
+<p>Open <a href="http://localhost:8118/">localhost:8118</a> and sign up on your own instance. It generates a snippet with <code>server:</code> already set. This address works only on the same Mac. Data stays in a Docker volume and you need no hosted account.</p>
+<h3>Run on a public server</h3>
+<p>Point your domain to your server. Allow inbound TCP ports 80 and 443 and set <code>MIK_URL</code> to your HTTPS origin in a <code>.env</code> file. Use the bundled Caddy proxy for TLS. For a private installation, set <code>MIK_SIGNUP=closed</code> in <code>.env</code> before starting.</p>
+<div class="source"><button class="text" data-copy="proxy">Copy</button>
+<pre id="proxy">docker compose -f compose.yaml -f compose.https.yaml up -d --build</pre></div>
+<p>For private access, create the first owner with <code>docker compose -f compose.yaml -f compose.https.yaml exec kit python manage.py createsuperuser</code>. Otherwise sign up in your browser. Use both Compose files for subsequent public-server commands. See the <a href="https://github.com/yuric/MacInteractionKit/blob/main/Service/README.md">operator guide</a> for configuration, backup and recovery.</p>
+<h2 id="update">Update without losing sessions</h2>
+<p><b>Swift SDK.</b> In Xcode, select File → Packages → Update to Latest Package Versions. Rebuild, verify a test session and ship your app. Existing installations keep their embedded SDK until users update.</p>
+<p><b>Local service.</b> Make a private backup, then pull and rebuild from the original directory. Keep the same Compose project name and volume. Migrations run on startup. For a ZIP install, replace the source in place and skip the Git command.</p>
+<div class="source"><button class="text" data-copy="update">Copy</button>
+<pre id="update">umask 077
+docker compose exec -T kit python manage.py backup &gt; ../mik-$(date +%Y%m%d-%H%M%S).tar.gz
+git pull --ff-only
+docker compose up -d --build
+docker compose ps</pre></div>
+<h2>What to expect</h2>
+<p>Each recording belongs to one attached window. Retained data on this instance covers {{ retention }} days with a limit of {{ capacity }} events per app. Ingestion pauses at the limit until old events expire or you delete recordings. Pointer samples can consume this allowance quickly.</p>
+<p>Events queue in memory. App termination, network errors and opting out can leave gaps. Active time is an estimate from completed focus intervals, capped at 60 seconds after each interaction. See the <a href="{% url 'privacy' %}">data guide</a> for details.</p>
+</article>{% endblock %}

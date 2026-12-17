@@ -2,10 +2,18 @@ import AppKit
 import MacInteractionKit
 import SwiftUI
 
+if CommandLine.arguments.count == 5, CommandLine.arguments[1] == "--connected",
+   let firstPort = UInt16(CommandLine.arguments[2]), let secondPort = UInt16(CommandLine.arguments[3]),
+   firstPort > 0, secondPort > 0 {
+    try await checkConnectedCapture(firstPort: firstPort, secondPort: secondPort,
+                                    receiptDirectory: CommandLine.arguments[4])
+    exit(EXIT_SUCCESS)
+}
+
 // Local synthetic UI only. Forward the event through NSApplication's real monitor.
 // The test window absorbs it before normal click tracking, so no physical input
 // or global automation is needed. A pointer press is not proof of activation.
-final class FixtureWindow: NSWindow {
+class FixtureWindow: NSWindow {
     var received = 0
     override func sendEvent(_ event: NSEvent) {
         switch event.type {

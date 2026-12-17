@@ -1,0 +1,341 @@
+import json
+import re
+import shutil
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib import messages
+from django.contrib.auth import login, logout, update_session_auth_hash
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.forms import AuthenticationForm, UserCreationForm, PasswordChangeForm
+from django.core.cache import cache
+from django.core.paginator import Paginator
+from django.core.exceptions import RequestDataTooBig
+from django.db import transaction, connection
+from django.db.models import Count, Max, Q
+from django.db.models.functions import Length
+from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST, require_GET, require_http_methods
+
+from . import analytics, demo
+from .models import Event, Project, app_key, cutoff
+from .validation import parse_batch, MAX_BYTES, BatchTooLarge
+
+TOKEN = re.compile(r"Bearer (mik_[A-Za-z0-9_-]{32})")
+PAGE = 10000
+
+
+def limit(scope, identity, count, period=60):
+    # One Gunicorn worker with threads. Use a shared cache before adding workers.
+    key = f"limit:{scope}:{identity}"
+    if cache.add(key, 1, period):
+        return False
+    try:
+        return cache.incr(key) > count
+    except ValueError:
+        return False
+
+
+def client_ip(request):
+    if settings.SECURE:
+        return request.META.get("HTTP_X_REAL_IP", request.META["REMOTE_ADDR"])
+    return request.META.get("REMOTE_ADDR", "local")
+
+
+def busy():
+    return HttpResponse("Please try again in a minute.", status=429, headers={"Retry-After": "60"})
+
+
+@require_GET
+def health(request):
+    with connection.cursor() as db:
+        db.execute("SELECT id FROM kit_project LIMIT 1")
+    return JsonResponse({"ok": True})
+
+
+def storage_full():
+    if shutil.disk_usage(settings.DATA).free < settings.MIN_FREE_MB * 1024**2:
+        return True
+    # SQLite reuses pages after pruning. Include WAL changes and exclude free pages.
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT (page_count - freelist_count) * page_size "
+                       "FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()")
+        return cursor.fetchone()[0] >= settings.MAX_DB_MB * 1024**2
+
+
+@csrf_exempt
+@require_POST
+def collect(request):
+    # This endpoint intentionally never uses the browser session.
+    if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+        return HttpResponse(status=403)
+    if request.content_type != "application/json":
+        return HttpResponse(status=415)
+    if limit("ip", client_ip(request), 600):
+        return busy()
+    match = TOKEN.fullmatch(request.headers.get("Authorization", ""))
+    if not match:
+        return HttpResponse(status=401)
+    key = match[1]
+    project = Project.objects.filter(key=key, owner__is_active=True).only("id").first()
+    if project is None:
+        return HttpResponse(status=401)
+    if limit("app", project.pk, 240):
+        return busy()
+    try:
+        if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_BYTES:
+            return HttpResponse(status=413)
+        payload = parse_batch(request.read(MAX_BYTES + 1))
+    except (RequestDataTooBig, BatchTooLarge):
+        return HttpResponse(status=413)
+    except ValueError:
+        return HttpResponse(status=400)
+    if storage_full():
+        return HttpResponse(status=503)
+    unique = {}
+    for row in payload:
+        unique.setdefault((row["recording"], row["sequence"]), row)
+    with transaction.atomic():
+        # Recheck under the same write lock as key rotation and project deletion.
+        if not Project.objects.filter(id=project.pk, key=key, owner__is_active=True).exists():
+            return HttpResponse(status=401)
+        removed = {str(rid) for rid in project.removals.filter(
+            recording__in={rid for rid, _ in unique}).values_list("recording", flat=True)}
+        unique = {pair: row for pair, row in unique.items() if pair[0] not in removed}
+        if not unique:
+            return HttpResponse(status=204)
+        found = Q()
+        for rid, seq in unique:
+            found |= Q(recording=rid, sequence=seq)
+        for rid, seq in project.events.filter(found).values_list("recording", "sequence"):
+            unique.pop((str(rid), seq), None)
+        if unique:
+            if project.events.count() + len(unique) > settings.MAX_EVENTS:
+                return HttpResponse(status=429, headers={"Retry-After": "3600"})
+            Event.objects.bulk_create([Event.from_wire(project, e) for e in unique.values()])
+    return HttpResponse(status=204)
+
+
+@require_GET
+def home(request):
+    return render(request, "home.html", {"preview": demo.trace(0)})
+
+
+@require_http_methods(["GET", "POST"])
+def signup(request):
+    if request.user.is_authenticated:
+        return redirect("apps")
+    if not settings.SIGNUP_OPEN:
+        return render(request, "auth.html", {"closed": True}, status=403)
+    if request.method == "POST" and limit("signup", client_ip(request), 8, 3600):
+        return busy()
+    form = UserCreationForm(request.POST if request.method == "POST" else None)
+    if request.method == "POST" and form.is_valid():
+        user = form.save()
+        login(request, user)
+        return redirect("new_project")
+    return render(request, "auth.html", {"form": form, "creating": True})
+
+
+@require_http_methods(["GET", "POST"])
+def signin(request):
+    if request.user.is_authenticated:
+        return redirect("apps")
+    if request.method == "POST" and limit("login", client_ip(request), 15):
+        return busy()
+    form = AuthenticationForm(request, data=request.POST if request.method == "POST" else None)
+    if request.method == "POST" and form.is_valid():
+        login(request, form.get_user())
+        return redirect("apps")
+    return render(request, "auth.html", {"form": form})
+
+
+@require_POST
+def signout(request):
+    logout(request)
+    return redirect("home")
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def account(request):
+    form = PasswordChangeForm(request.user, request.POST if request.method == "POST" else None)
+    if request.method == "POST" and form.is_valid():
+        update_session_auth_hash(request, form.save())
+        messages.success(request, "Password updated.")
+        return redirect("account")
+    return render(request, "account.html", {"form": form})
+
+
+@login_required
+@require_POST
+def delete_account(request):
+    if not request.user.check_password(request.POST.get("password", "")):
+        messages.error(request, "Check your current password and try again.")
+        return redirect("account")
+    user = request.user
+    logout(request)
+    user.delete()
+    return redirect("home")
+
+
+def owned(request, pk):
+    return get_object_or_404(Project, pk=pk, owner=request.user)
+
+
+@login_required
+@require_GET
+def apps(request):
+    valid = Q(events__received__gt=cutoff())
+    projects = request.user.projects.annotate(
+        last=Max("events__received", filter=valid),
+        count=Count("events__recording", filter=valid, distinct=True)
+    ).order_by("-last", "-created")
+    return render(request, "apps.html", {"projects": projects})
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def new_project(request):
+    error = ""
+    if request.method == "POST":
+        name = request.POST.get("name", "").strip()
+        with transaction.atomic():
+            if not name or len(name) > 80 or not name.isprintable():
+                error = "Choose an app name between 1 and 80 characters."
+            elif request.user.projects.count() >= settings.MAX_APPS:
+                error = f"You can register up to {settings.MAX_APPS} apps."
+            elif request.user.projects.filter(name__iexact=name).exists():
+                error = "You already have an app with that name."
+            else:
+                project = request.user.projects.create(name=name)
+                return redirect("setup", pk=project.pk)
+    return render(request, "new.html", {"error": error})
+
+
+@login_required
+@require_GET
+def setup(request, pk):
+    project = owned(request, pk)
+    return render(request, "setup.html", {"project": project,
+                                         "connected": project.retained().exists()})
+
+
+@login_required
+@require_GET
+def status(request, pk):
+    return JsonResponse({"connected": owned(request, pk).retained().exists()})
+
+
+@login_required
+@require_POST
+def rotate(request, pk):
+    project = owned(request, pk)
+    project.key = app_key()
+    project.save(update_fields=["key"])
+    messages.success(request, "Key replaced. Update your app with the new key below.")
+    return redirect("setup", pk=pk)
+
+
+@login_required
+@require_POST
+def delete_project(request, pk):
+    project = owned(request, pk)
+    if request.POST.get("confirm") != project.name:
+        messages.error(request, "Type the exact app name to confirm deletion.")
+        return redirect("setup", pk=pk)
+    project.delete()
+    messages.success(request, "App and recordings deleted.")
+    return redirect("apps")
+
+
+@login_required
+@require_GET
+def dashboard(request, pk):
+    project = owned(request, pk)
+    events = project.retained()
+    periods = sorted({min(n, settings.RETENTION_DAYS) for n in (1, 7, settings.RETENTION_DAYS)})
+    days = next((n for n in periods if str(n) == request.GET.get("days")), periods[-1])
+    builds = list(events.order_by("build").values_list("build", flat=True).distinct()[:200])
+    build = request.GET.get("build", "")
+    if build not in builds:
+        build = ""
+    if build:
+        events = events.filter(build=build)
+    start = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    selected = events.filter(received__gte=start - timedelta(days=days-1))
+    if days == settings.RETENTION_DAYS:
+        # Include the partial date at the leading edge of a rolling retention window.
+        selected = events
+    page = Paginator(analytics.recordings(selected), 25).get_page(request.GET.get("page"))
+    rows = analytics.decorate(list(page.object_list))
+    return render(request, "dashboard.html", dict(project=project, rows=rows, page=page, days=days,
+        periods=periods, builds=builds, build=build, connected=bool(builds),
+        **analytics.summary(selected, days + int(days == settings.RETENTION_DAYS))))
+
+
+@login_required
+@require_GET
+def recording(request, pk, recording):
+    project = owned(request, pk)
+    events = project.retained().filter(recording=recording).order_by("sequence")
+    # An inventory can be substantially larger than a pointer sample.
+    largest = events.aggregate(size=Max(Length("detail")))["size"] or 1
+    limit_per_page = min(PAGE, max(1, (4 * 1024**2) // (largest + 256)))
+    page = Paginator(events, limit_per_page).get_page(request.GET.get("page"))
+    rows = [r.wire() for r in page.object_list]
+    if not rows:
+        raise Http404
+    previous = (events.values_list("sequence", flat=True)[page.start_index() - 2]
+                if page.has_previous() else 0)
+    return render(request, "recording.html", dict(project=project, recording=recording, events=rows,
+                  previous=previous,
+                  page=page, build=rows[0]["build"], size=len(rows)))
+
+
+@login_required
+@require_POST
+def delete_recording(request, pk, recording):
+    project = owned(request, pk)
+    with transaction.atomic():
+        deleted, _ = project.events.filter(recording=recording).delete()
+        if deleted:
+            project.removals.get_or_create(recording=recording)
+    messages.success(request, "Recording deleted.")
+    return redirect("dashboard", pk=pk)
+
+
+@login_required
+@require_GET
+def export(request, pk):
+    events = owned(request, pk).retained()
+    if rid := request.GET.get("recording"):
+        if not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", rid):
+            raise Http404
+        events = events.filter(recording=rid)
+    stream = (json.dumps(e.wire(), separators=(",", ":")) + "\n"
+              for e in events.order_by("recording", "sequence").iterator(chunk_size=250))
+    response = StreamingHttpResponse(stream, content_type="application/x-ndjson")
+    response["Content-Disposition"] = 'attachment; filename="mac-interactions.ndjson"'
+    return response
+
+
+@require_GET
+def demo_dashboard(request):
+    rows, stats = demo.dashboard()
+    page = Paginator(rows, 25).get_page(request.GET.get("page"))
+    return render(request, "dashboard.html", dict(project={"name": "Luma"}, demo=True, connected=True,
+                  days=14, page=page, rows=page.object_list, **stats))
+
+
+@require_GET
+def demo_recording(request, recording):
+    for index, rid, _ in demo.directory():
+        if recording == rid:
+            events = demo.trace(index)
+            return render(request, "recording.html", dict(project={"name": "Luma"}, demo=True,
+                          recording=rid, events=events, build=events[0]["build"], size=len(events)))
+    raise Http404

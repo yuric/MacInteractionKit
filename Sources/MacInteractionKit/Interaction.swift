@@ -27,12 +27,19 @@ public struct Interaction: Codable, Sendable {
     public let keyWindowMS: Int?
     /// Focused time, excluding periods over 60 seconds since focus or pointer activity.
     public internal(set) var activeMS: Int? = nil
+    // Only the connected transport exposes a separate wire kind for checkpoints.
+    var isTimingCheckpoint = false
+
+    private enum CodingKeys: String, CodingKey {
+        case schema, app, build, recording, sequence, elapsedMS, section, kind
+        case catalog, controls, role, control, point, viewport, button, keyWindowMS, activeMS
+    }
 }
 
 enum ProductName {
     static let prefix = "metric."
-    static func checked(_ s: String) -> String? {
-        guard (1...64).contains(s.utf8.count),
+    static func checked(_ s: String, maxLength: Int = 64) -> String? {
+        guard (1...maxLength).contains(s.utf8.count),
               s.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
                   || (48...57).contains($0) || [45,46,95].contains($0) }) else { return nil }
         return s
@@ -45,37 +52,58 @@ enum ProductName {
 }
 
 struct Interval {
-    private var started: TimeInterval?
-    private var lastActivity: TimeInterval?
+    private struct Focus {
+        let started: TimeInterval
+        var activeUntil: TimeInterval
+        var accountedThrough: TimeInterval
+    }
+
+    private var focus: Focus?
     private var accrued: TimeInterval = 0
     private var active: TimeInterval = 0
+    private var reported = (key: 0, active: 0)
 
     mutating func activity(at time: TimeInterval) {
-        guard let lastActivity else { return }
-        active += min(60, max(0, time - lastActivity))
-        self.lastActivity = time
+        accrueActive(at: time)
+        focus?.activeUntil = time + 60
     }
 
     mutating func setFocused(_ focused: Bool, at time: TimeInterval) {
-        if focused, started == nil {
-            started = time
-            lastActivity = time
-        } else if !focused, let start = started {
-            activity(at: time)
-            accrued += max(0, time - start)
-            started = nil
-            lastActivity = nil
+        if focused, focus == nil {
+            focus = Focus(started: time, activeUntil: time + 60, accountedThrough: time)
+        } else if !focused, let focus {
+            accrueActive(at: time)
+            accrued += max(0, time - focus.started)
+            self.focus = nil
         }
+    }
+
+    mutating func checkpoint(at time: TimeInterval) -> (key: Int, active: Int) {
+        accrueActive(at: time)
+        let open = focus.map { max(0, time - $0.started) } ?? 0
+        let key = Int(((accrued + open) * 1000).rounded()) - reported.key
+        // Round totals so successive checkpoints do not accumulate rounding error.
+        // Keep active time within the key time in each event.
+        let activeDelta = min(key, Int((active * 1000).rounded()) - reported.active)
+        reported.key += key
+        reported.active += activeDelta
+        return (key, activeDelta)
     }
 
     mutating func finish(at time: TimeInterval) -> (key: Int, active: Int) {
         setFocused(false, at: time)
         defer { self = Interval() }
-        return (Int((accrued * 1000).rounded()), Int((active * 1000).rounded()))
+        return checkpoint(at: time)
+    }
+
+    private mutating func accrueActive(at time: TimeInterval) {
+        guard let focus else { return }
+        active += max(0, min(time, focus.activeUntil) - focus.accountedThrough)
+        self.focus?.accountedThrough = time
     }
 }
 
-private struct ControlKey: PreferenceKey {
+struct ControlKey: PreferenceKey {
     static var defaultValue: Set<String> { [] }
     static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
         value.formUnion(nextValue())

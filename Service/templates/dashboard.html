@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} analytics · MacInteractionKit{% endblock %}
+{% block content %}<section class="wrap space dashboard">
+  <div class="spread">
+    {% if demo %}<span class="state">Interactive demo · Synthetic events</span><a href="{% url 'docs' %}">Connect your own app →</a>
+    {% else %}<a href="{% url 'apps' %}">← My apps</a><div class="actions"><a href="{% url 'export' project.pk %}">Export all</a><a href="{% url 'setup' project.pk %}">App settings</a></div>{% endif %}
+  </div>
+  <div class="spread heading"><h1>{{ project.name }}</h1>
+  {% if demo %}<small>Last {{ days }} days · All builds</small>
+  {% elif connected %}<form class="filters" method="get">
+    <select name="days" aria-label="Date range">{% for period in periods %}<option value="{{ period }}"{% if period == days %} selected{% endif %}>{% if period == 1 %}Today{% else %}Last {{ period }} days{% endif %}</option>{% endfor %}</select>
+    <select name="build" aria-label="Build"><option value="">All builds</option>{% for b in builds %}<option{% if b == build %} selected{% endif %}>{{ b }}</option>{% endfor %}</select>
+    <button class="btn small alt">Apply</button></form>{% endif %}
+  </div>
+  {% if not connected %}<div class="panel empty" data-status="{% url 'status' project.pk %}">
+    <h2>Waiting for your first event</h2><p>Opt in and interact with your app. Analytics will appear here automatically.</p>
+    <a class="btn" href="{% url 'setup' project.pk %}">Get Swift snippet</a></div>
+  {% elif not rows %}<div class="panel empty"><h2>No sessions in this range.</h2><a href="{% url 'dashboard' project.pk %}">Clear filters →</a></div>
+  {% else %}
+  <div class="stats"><div><small>Sessions</small><strong>{{ sessions }}</strong></div><div><small>Clicks</small><strong>{{ clicks }}</strong></div>
+    <div><small>Active time</small><strong>{{ active }}</strong></div><div><small>Events</small><strong>{{ total }}</strong></div>
+  </div>
+  <div class="panel chart"><div class="spread"><h2>Sessions by day</h2><small>Peak {{ chart.peak }} · UTC</small></div>
+  <svg viewBox="0 0 960 200" role="img" aria-label="Daily recordings by UTC receipt date">
+    <defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#9286ff" stop-opacity=".46"/><stop offset="1" stop-color="#5b9fff" stop-opacity="0"/></linearGradient></defs>
+    <path d="M12 21H948 M12 103H948 M12 185H948" stroke="#ffffff20" stroke-dasharray="4 6"/>
+    {% if chart.points|length > 1 %}<path d="{{ chart.path }} L948,196 L12,196 Z" fill="url(#area)"/>
+    <path d="{{ chart.path }}" fill="none" stroke="#aba4ff" stroke-width="3" stroke-linejoin="round"/>{% endif %}
+    {% for p in chart.points %}<circle cx="{{ p.x }}" cy="{{ p.y }}" r="5" fill="#bab5ff" stroke="#171721" stroke-width="2"><title>{{ p.label }} · {{ p.value }}</title></circle>{% endfor %}
+  </svg>
+  <div class="spread dates">{% for p in chart.labels %}<span>{{ p.label }}</span>{% endfor %}</div></div>
+  <div class="rankings"><article class="panel"><h2>Active time by section</h2>
+    {% for item in sections %}<div class="bar"><b>{{ item.section }}</b><strong>{{ item.value }}</strong><span style="width:{{ item.width }}%"></span><small>{{ item.visits }} visits · {{ item.clicks }} clicks</small></div>{% endfor %}
+  </article>
+  <article class="panel"><h2>Clicks by control</h2>
+    {% for item in controls %}{% include 'rank.html' %}{% empty %}<p>Name buttons with <code>.interactionID()</code> to see them here.</p>{% endfor %}</article>
+  <article class="panel"><h2>Outcomes</h2>
+    {% for item in outcomes %}{% include 'rank.html' %}{% empty %}<p><a href="{% url 'docs' %}#routes">Record outcomes</a> like saves and failures to count results.</p>{% endfor %}</article>
+  </div>
+  <p class="hint">{{ focused }} of measured key-window time. Active time excludes long idle periods and updates when an interval ends. Rankings show up to 100 items.</p>
+  <div class="panel recordings"><h2>Recordings</h2>
+    <div class="scroll"><table><thead><tr><th>Session</th><th>Last event (UTC)</th><th>Build</th><th>Elapsed</th><th>Active</th><th>Clicks</th><th>Events</th></tr></thead>
+    <tbody>{% for row in rows %}<tr><td><a class="more" href="{% if demo %}{% url 'demo_recording' row.recording %}{% else %}{% url 'recording' project.pk row.recording %}{% endif %}" aria-label="Replay {{ row.short }}"><span class="play"></span>{{ row.short }}</a></td><td>{{ row.latest|date:"M j, H:i" }}</td><td>{{ row.build_id }}</td><td>{{ row.duration }}</td><td>{{ row.engaged }}</td><td>{{ row.clicks }}</td><td>{{ row.count }}</td></tr>{% endfor %}</tbody></table></div>
+    {% include 'pages.html' %}
+  </div>
+  {% endif %}
+</section>{% endblock %}

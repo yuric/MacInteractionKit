@@ -1,0 +1,33 @@
+services:
+  kit:
+    ports: !reset []
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      kit:
+        condition: service_healthy
+    environment:
+      MIK_URL: "${MIK_URL:?Set MIK_URL to the public HTTPS origin}"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        while [ "$$MIK_URL" != "$${MIK_URL%/}" ]; do
+          MIK_URL="$${MIK_URL%/}"
+        done
+        case "$$MIK_URL" in
+          https://*) exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile ;;
+          *) echo "MIK_URL must start with https://" >&2; exit 1 ;;
+        esac
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Service/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:
