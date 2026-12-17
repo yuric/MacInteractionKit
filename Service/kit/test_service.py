@@ -153,7 +153,7 @@ class ServiceTests(TestCase):
         page = self.client.get(self.app + "setup/")
         self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + self.project.key)
         self.assertContains(page, ".macInteractionKit(")
-        self.assertContains(page, "1.2.0")
+        self.assertContains(page, "1.3.0")
         self.assertContains(page, 'server: URL(string: "http://localhost:8118")!')
 
     def test_signup_login_logout_and_project_creation(self):
@@ -274,7 +274,38 @@ class ServiceTests(TestCase):
         self.assertEqual(dashboard.context["active"], "24s")
         self.assertEqual(dashboard.context["focused"], "35s")
         self.assertEqual(dashboard.context["sections"][0]["visits"], 1)
+        self.assertContains(dashboard, "Active 24,000 ms · Focused 35,000 ms")
         self.assertEqual(self.exported(), rows)
+
+    def test_dashboard_shows_subsecond_section_timing_alongside_clicks_and_replay(self):
+        self.client.force_login(self.owner)
+        base = interaction(self.recording)
+        del base["control"]
+        rows = [
+            {**base, "kind": "sectionEntered", "elapsedMS": 0, "controls": ["open"]},
+            interaction(self.recording, kind="pointerDown", sequence=2, elapsedMS=400,
+                        point=[12, 18], viewport=[800, 600], button=0),
+            {**base, "kind": "sectionTime", "sequence": 3, "elapsedMS": 900,
+             "keyWindowMS": 513, "activeMS": 312},
+            {**base, "kind": "sectionLeft", "sequence": 4, "elapsedMS": 2200,
+             "keyWindowMS": 237, "activeMS": 108},
+            {**base, "kind": "sectionEntered", "sequence": 5, "elapsedMS": 2200,
+             "section": "editor", "controls": []},
+        ]
+        self.assertEqual(self.ingest(self.project.key, events=rows).status_code, 204)
+        dashboard = self.client.get(self.app)
+        self.assertEqual(dashboard.context["active"], "420 ms")
+        self.assertEqual(dashboard.context["focused"], "750 ms")
+        sections = dashboard.context["sections"]
+        self.assertEqual([(section["section"], section["value"]) for section in sections],
+                         [("library", "420 ms"), ("editor", "0s")])
+        self.assertContains(dashboard, "Active 420 ms · Focused 750 ms")
+        self.assertContains(dashboard, "Active 0 ms · Focused 0 ms")
+        self.assertContains(dashboard, "1 visit · 1 click")
+        self.assertContains(dashboard, "1 visit · 0 clicks")
+        replay_url = self.app + f"sessions/{self.recording}/"
+        self.assertContains(dashboard, f'href="{replay_url}"')
+        self.assertEqual(self.client.get(replay_url).context["events"], rows)
 
     @override_settings(MAX_EVENTS=1)
     def test_quota_allows_retry_and_reopens_after_deletion(self):

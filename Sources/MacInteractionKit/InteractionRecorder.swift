@@ -4,6 +4,14 @@ import SwiftUI
 /// A per-window, opt-in recorder. The host owns transport, storage and consent.
 @MainActor
 public final class InteractionRecorder {
+    public enum CaptureArea: Sendable {
+        /// Restrict capture to the attached view, even if drawing can extend outside it.
+        case view
+        /// For a root attachment only. Every eligible point in the window content is in scope.
+        case windowContent
+    }
+
+    private let captureArea: CaptureArea
     private let app: String
     private let build: String
     private let emit: (Interaction) -> Void
@@ -26,11 +34,15 @@ public final class InteractionRecorder {
     private var cancelled = false
     private var checkpointTask: Task<Void, Never>?
 
-    public init(app: StaticString, receive: @escaping @MainActor (Interaction) -> Void) {
+    /// Pass a positive interval to send incremental timing at that cadence and on blur.
+    /// Use HostedBatchSender to encode these deltas as sectionTime for the hosted service.
+    public init(app: StaticString, captureArea: CaptureArea = .view, checkpointInterval: Duration? = nil,
+                receive: @escaping @MainActor (Interaction) -> Void) {
+        self.captureArea = captureArea
         self.app = app.description
         self.build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
         self.emit = receive
-        checkpointInterval = nil
+        self.checkpointInterval = checkpointInterval.flatMap { $0 > .zero ? $0 : nil }
     }
 
     init(receive: @escaping @MainActor (Interaction) -> Void) {
@@ -38,6 +50,7 @@ public final class InteractionRecorder {
         build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
             .flatMap { ProductName.checked($0, maxLength: 160) } ?? "dev"
         emit = receive
+        captureArea = .view
         checkpointInterval = .seconds(30)
     }
 
@@ -196,13 +209,17 @@ public final class InteractionRecorder {
               let host, host.window === w, !host.isHiddenOrHasHiddenAncestor else { return }
         let press = e.type == .leftMouseDown || e.type == .rightMouseDown || e.type == .otherMouseDown
         guard press || e.type == .scrollWheel || (movement && (lastMove.map { e.timestamp - $0 >= 0.1 } ?? true)) else { return }
-        let local = host.convert(e.locationInWindow, from: nil)
-        let bounds = host.bounds
-        guard host.visibleRect.contains(local), bounds.width > 0, bounds.height > 0 else { return }
+        // An unclipped NSView's visibleRect can extend past its bounds. Use the
+        // same reference view for hit testing, the point and its viewport.
+        guard let surface = captureArea == .windowContent ? w.contentView : host else { return }
+        let local = surface.convert(e.locationInWindow, from: nil)
+        let bounds = surface.bounds
+        guard bounds.contains(local), surface.visibleRect.contains(local),
+              bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite else { return }
         interval.activity(at: now)
         guard e.type != .scrollWheel else { return }
         let point = CGPoint(x: (local.x - bounds.minX).rounded(),
-                            y: (host.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y).rounded())
+                            y: (surface.isFlipped ? local.y - bounds.minY : bounds.maxY - local.y).rounded())
         if !press {
             lastMove = e.timestamp
             send(.movement, point: point, size: bounds.size)
@@ -287,8 +304,8 @@ final class AttachmentView: NSView {
         if paused, self.section != nil { recorder?.finish() }
         self.recorder = recorder
         self.section = section
-        self.catalog = catalog
-        self.controls = controls
+        self.catalog = Array(catalog.prefix(512))
+        self.controls = Array(controls.prefix(512))
         self.movement = movement
         refresh()
     }

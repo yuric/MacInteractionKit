@@ -6,7 +6,10 @@ from django.utils import timezone
 
 
 def duration(ms):
-    seconds = int(ms or 0) // 1000
+    ms = int(ms or 0)
+    if 0 < ms < 1000:
+        return f"{ms} ms"
+    seconds = ms // 1000
     if seconds >= 3600:
         return f"{seconds // 3600}h {seconds // 60 % 60}m"
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
@@ -35,7 +38,12 @@ def ranking(rows, field):
     peak = max([1, *(row[field] for row in rows)])
     for row in rows:
         row["width"] = round(row[field] * 100 / peak, 1)
-        row["value"] = duration(row[field]) if field == "active" else number(row[field])
+        if field == "active":
+            row["value"] = duration(row["active"])
+            row["active_ms"] = number(int(row["active"]))
+            row["focused_ms"] = number(int(row["focused"]))
+        else:
+            row["value"] = number(row[field])
     return rows
 
 
@@ -50,7 +58,7 @@ def summary(events, days):
                              active=milliseconds("active"), focused=milliseconds("focused"))
     daily = (events.annotate(day=TruncDate("received")).values("day")
              .annotate(count=Count("recording", distinct=True)))
-    sections = (events.values("section").annotate(active=milliseconds("active"),
+    sections = (events.values("section").annotate(active=milliseconds("active"), focused=milliseconds("focused"),
                 clicks=Count("id", filter=Q(kind="pointerDown")),
                 visits=Count("id", filter=Q(kind="sectionEntered"))).order_by("-active", "-clicks", "section"))
     def controls(kind):
