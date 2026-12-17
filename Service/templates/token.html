@@ -1,0 +1,14 @@
+<p>Each app has one active token. It accepts uploads only. It cannot read recordings. Anyone with a copy can submit events.</p>
+<div class="source"><button class="text" data-copy="token">Copy token</button>
+<pre id="token">{{ project.key|default:'mik_...' }}</pre></div>
+{% if project %}<p><a href="{% url 'xcode_setup' project.pk %}">Download Xcode configuration ↓</a> · Includes your .env, build settings, plist and instructions. You can also paste the Swift snippet directly.</p>{% endif %}
+<details class="panel" id="environment">
+  <summary>Use a .env file instead of putting the token in Swift</summary>
+  <p>Add this single line to your app’s <code>.env</code>. Replace any existing value for this app.</p>
+  <div class="source"><button class="text" data-copy="dotenv">Copy .env</button>
+  <pre id="dotenv">MACINTERACTIONKIT_TOKEN={{ project.key|default:'mik_...' }}</pre></div>
+  <p><b>Launch environment.</b> Pass the variable through your existing environment loader. For a local run in Xcode, add the name and value under Product → Scheme → Edit Scheme → Run → Arguments → Environment Variables.</p>
+  <p><b>Distributed Xcode builds.</b> Put the line in a dedicated file containing only the upload token. In your target’s build configuration file next to it, add the include below. Set the app’s custom Info.plist string <code>MACINTERACTIONKIT_TOKEN</code> to <code>$(MACINTERACTIONKIT_TOKEN)</code> for every configuration you ship.</p>
+  <div class="source"><button class="text" data-copy="xcconfig">Copy</button><pre id="xcconfig">#include ".env"</pre></div>
+  <p>If Xcode generates your plist, keep Generate Info.plist File enabled and set Info.plist File to the supplied plist. Use the shorter Swift modifier below. The SDK checks the launch environment first, then the app’s Info.plist. It never loads a .env file itself. Never bundle the file or include private credentials.</p>
+</details>

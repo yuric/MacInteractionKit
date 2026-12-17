@@ -27,6 +27,7 @@
     }
   }
   for (const button of document.querySelectorAll('[data-copy]')) {
+    const label = button.textContent;
     button.addEventListener('click', async () => {
       const source = document.getElementById(button.dataset.copy);
       try {
@@ -37,7 +38,7 @@
         selection.selectAllChildren(source);
         button.textContent = 'Selected';
       }
-      setTimeout(() => button.textContent = 'Copy', 2200);
+      setTimeout(() => button.textContent = label, 2200);
     });
   }
   const pending = document.querySelector('[data-status]');

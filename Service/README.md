@@ -93,6 +93,7 @@ docker compose exec -T kit python manage.py test
 docker compose exec -T kit python manage.py makemigrations --check --dry-run
 node --check Service/static/kit/site.js
 node --check Service/static/kit/replay.js
+node --check Service/static/kit/profile.js
 ```
 
 For a non-container development server use Python 3.12 or 3.13 in a virtual environment. From `Service`, install with `python -m pip install --require-hashes -r requirements.txt`, run `python manage.py migrate`, `python manage.py collectstatic --noinput`, then `python manage.py runserver 127.0.0.1:8118`. Run `python manage.py prune` periodically. Production installations use Gunicorn and a trusted HTTPS proxy. Regenerate the dependency lock from the repository root with `uv pip compile Service/requirements.in --generate-hashes --no-header -o Service/requirements.txt` and review changes before deploying.

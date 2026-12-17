@@ -1,7 +1,13 @@
 <p>Add <code>import MacInteractionKit</code> and paste this on the root view of each eligible window. Replace <code>consent</code> with your app’s Boolean opt-in setting. Default it to false.</p>
+<p><strong>Direct setup</strong> · The token is already in the snippet{% if not project %} on each app’s setup page{% endif %}.</p>
 <div class="source"><button class="text" data-copy="swift">Copy</button>
 <pre id="swift">.macInteractionKit(
     "{{ project.key|default:'mik_...' }}",
     enabled: consent{% if not hosted %},
     server: URL(string: "{{ site }}")!{% endif %}
 )</pre></div>
+<details class="panel"><summary>Using .env or an Xcode build setting?</summary>
+<p>After <a href="#environment">configuring the token</a>, use this shorter modifier. Omit the first argument in section examples too.</p>
+<div class="source"><button class="text" data-copy="configured">Copy</button>
+<pre id="configured">.macInteractionKit(enabled: consent{% if not hosted %}, server: URL(string: "{{ site }}")!{% endif %})</pre></div>
+<p>Missing or invalid tokens keep capture off. Restart the app after changing its environment. Rebuild after changing the bundled value.</p></details>

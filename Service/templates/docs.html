@@ -2,13 +2,14 @@
 {% block title %}Integration guide · MacInteractionKit{% endblock %}
 {% block content %}<article class="wrap narrow space guide">
 <p class="eyebrow">Documentation</p><h1>From Xcode to replay.</h1>
-<p class="lede">Each app gets a dashboard, a write-only key, and a Swift snippet. Use the same SDK with either deployment.</p>
+<p class="lede">Each app gets a dashboard, a write-only token, and a Swift snippet. Use the same SDK with either deployment.</p>
 <div class="actions"><a href="#connect">Connect an app ↓</a><a href="#self-host">Self-host ↓</a><a href="#update">Update ↓</a></div>
 <h2 id="connect">1. Register your app</h2>
-<p>{% if hosted %}<a href="{% url 'signup' %}">Create an account</a> or <a href="{% url 'new_project' %}">register another app</a>.{% else %}On <b>{{ site }}</b>, {% if registration %}<a href="{% url 'signup' %}">create an account</a> or {% endif %}<a href="{% url 'new_project' %}">register an app</a>.{% endif %} Enter a display name. Keep the setup page open for your key and a connection check.</p>
+<p>{% if user.is_authenticated %}<a href="{% url 'new_project' %}">Register an app</a>.{% elif hosted and registration %}<a href="{% url 'signup' %}">Create an account</a> or <a href="{% url 'new_project' %}">register another app</a>.{% else %}On <b>{{ site }}</b>, {% if registration %}<a href="{% url 'signup' %}">create an account</a> or {% endif %}<a href="{% url 'new_project' %}">register an app</a>.{% endif %} Enter a display name. Keep the setup page open for your token and a connection check. You can also copy or rotate each token in <a href="{% url 'account' %}">Profile</a>.</p>
+{% include "token.html" %}
 <h2>2. Install MacInteractionKit</h2>{% include "package.html" %}
 <h2>3. Attach the recorder</h2>{% include "snippet.html" %}
-<p>Use the full key from App settings in place of <code>mik_...</code>. Launch your app and opt in. Click inside the window, change focus, and keep the app running for at least 10 seconds. The dashboard shows your first session when the batch arrives.</p>
+<p>For direct setup, use the full app token from Profile in place of <code>mik_...</code>. Launch your app and opt in. Click inside the window, change focus, and keep the app running for at least 10 seconds. The dashboard shows your first session when the batch arrives.</p>
 <h2 id="routes">Go beyond clicks</h2>
 <p>For automatic timing as people change tabs, pass the current route from a <code>String, CaseIterable</code> enum. Add <code>movement: true</code> only if your users agree to pointer paths. Pause on sensitive screens.</p>
 <div class="source"><button class="text" data-copy="route">Copy</button>

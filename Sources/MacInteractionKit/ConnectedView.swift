@@ -26,14 +26,9 @@ public extension View {
         _ projectKey: String, section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false,
         server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
     ) -> some View where Section.RawValue == String {
-        let declared = Set(Section.allCases.compactMap { ProductName.checked($0.rawValue) })
-        let name = declared.contains(section.rawValue) ? section.rawValue : nil
-        return modifier(ConnectedModifier(
+        modifier(ConnectedModifier(
             configuration: enabled ? ConnectedConfiguration(key: projectKey, server: server) : nil,
-            section: paused ? nil : name,
-            catalog: Array(declared.sorted().prefix(512)),
-            movement: movement,
-            paused: enabled && paused
+            section: section, enabled: enabled, movement: movement, paused: paused
         ))
     }
 
@@ -46,6 +41,27 @@ public extension View {
         macInteractionKit(projectKey, section: DefaultSection.app, enabled: enabled,
                           movement: movement, paused: paused, server: server)
     }
+
+    /// Uses `MACINTERACTIONKIT_TOKEN` from the launch environment or the host app's
+    /// Info.plist. Capture requires consent and a valid token.
+    @MainActor
+    func macInteractionKit<Section: RawRepresentable & CaseIterable>(
+        section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, server: URL? = nil
+    ) -> some View where Section.RawValue == String {
+        modifier(ConnectedModifier(
+            configuration: enabled ? ConnectedConfiguration(server: server) : nil,
+            section: section, enabled: enabled, movement: movement, paused: paused
+        ))
+    }
+
+    /// Uses the configured token and a single fixed section.
+    @MainActor
+    func macInteractionKit(
+        enabled: Bool, movement: Bool = false, paused: Bool = false, server: URL? = nil
+    ) -> some View {
+        macInteractionKit(section: DefaultSection.app, enabled: enabled,
+                          movement: movement, paused: paused, server: server)
+    }
 }
 
 private struct ConnectedModifier: ViewModifier {
@@ -55,6 +71,17 @@ private struct ConnectedModifier: ViewModifier {
     let movement: Bool
     let paused: Bool
     @State private var scope = ConnectedScope()
+
+    init<Section: RawRepresentable & CaseIterable>(
+        configuration: ConnectedConfiguration?, section: Section, enabled: Bool, movement: Bool, paused: Bool
+    ) where Section.RawValue == String {
+        let declared = Set(Section.allCases.compactMap { ProductName.checked($0.rawValue) })
+        self.configuration = configuration
+        self.section = !paused && declared.contains(section.rawValue) ? section.rawValue : nil
+        catalog = Array(declared.sorted().prefix(512))
+        self.movement = movement
+        self.paused = enabled && paused
+    }
 
     func body(content: Content) -> some View {
         content
