@@ -36,7 +36,7 @@ Replace `mik_...` with the app’s write-only ingestion key. Run the app, opt in
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.3.0")
+.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.4.0")
 
 // App target dependencies
 .product(name: "MacInteractionKit", package: "MacInteractionKit")
@@ -138,7 +138,7 @@ Open [TraceViewer.html](Examples/TraceViewer.html) from a local checkout and loa
 
 - Add one long-lived recorder per window for a custom integration. Its callback runs on the main actor. Tag controls with fixed IDs only. The modifier uses the accessibility identifier slot with a reserved `metric.` prefix.
 - For a custom integration, call `finish()` and then `flush()` on normal teardown while authorized. On consent withdrawal, disable transport and cancel both recorder and queue. Create fresh instances for the next consent period. A request the server already received stays on the server.
-- The queue defaults to 50 events or 10 seconds per batch and holds up to 500 events including an in-flight batch. It drops queued movement first at capacity. Delivery can be retried with backoff. Use `pendingCount` and `droppedCount` to observe local loss.
+- The queue defaults to 50 events or 10 seconds per batch and holds up to 500 events including an in-flight batch. It drops queued movement first at capacity. The hosted integration keeps the oldest unacknowledged batch in memory during temporary outages and retries in order, with backoff capped at 60 seconds. Custom transports default to five retries. For an idempotent endpoint, choose `InteractionDelivery(retryPolicy: .untilCancelled)` and return `.retry` for transient failures only. Overflow, process exit, cancellation and permanent errors can still leave gaps. Use `pendingCount` and `droppedCount` to observe local loss.
 - Focus time requires a visible key window in the active app, without an attached sheet. The active estimate can undercount reading or keyboard-only work. AppKit [local event monitors](https://developer.apple.com/documentation/appkit/nsevent/addlocalmonitorforevents%28matching%3Ahandler%3A%29) have limited coverage during nested tracking loops.
 - The offline viewer accepts newline-delimited JSON, a JSON array, or an object with an `events` array, up to 10 MiB and 50,000 events.
 

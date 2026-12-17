@@ -110,7 +110,7 @@ private final class ConnectedScope {
             self.configuration = configuration
             let transport = ConnectedTransport(configuration: configuration)
             let sender = HostedBatchSender { try await transport.post($0) }
-            let delivery = InteractionDelivery(send: { await sender.send($0) })
+            let delivery = InteractionDelivery(retryPolicy: .untilCancelled) { await sender.send($0) }
             self.delivery = delivery
             recorder = InteractionRecorder { [weak delivery] event in
                 delivery?.enqueue(event)

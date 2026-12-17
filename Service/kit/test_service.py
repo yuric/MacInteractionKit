@@ -155,7 +155,7 @@ class ServiceTests(TestCase):
         page = self.client.get(self.app + "setup/")
         self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + self.project.key)
         self.assertContains(page, ".macInteractionKit(")
-        self.assertContains(page, "1.3.0")
+        self.assertContains(page, "1.4.0")
         self.assertContains(page, 'server: URL(string: "http://localhost:8118")!')
 
     def test_signup_login_logout_and_project_creation(self):
