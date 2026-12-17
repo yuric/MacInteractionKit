@@ -69,6 +69,12 @@ def storage_full():
         return cursor.fetchone()[0] >= settings.MAX_DB_MB * 1024**2
 
 
+@require_GET
+def ready(request):
+    ok = not storage_full()
+    return JsonResponse({"ok": ok}, status=200 if ok else 503)
+
+
 @csrf_exempt
 @require_POST
 def collect(request):
@@ -97,7 +103,7 @@ def collect(request):
     except ValueError:
         return HttpResponse(status=400)
     if storage_full():
-        return HttpResponse(status=503)
+        return HttpResponse(status=503, headers={"Retry-After": "60"})
     unique = {}
     for row in payload:
         unique.setdefault((row["recording"], row["sequence"]), row)

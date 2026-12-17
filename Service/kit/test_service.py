@@ -9,7 +9,9 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.management import call_command
+from django.db import connection
 from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from .models import Event, Project
@@ -324,10 +326,42 @@ class ServiceTests(TestCase):
         self.anonymous.force_login(self.owner)
         self.assertEqual(self.anonymous.post(self.app + "rotate/").status_code, 403)
 
-    @override_settings(MIN_FREE_MB=10**15)
-    def test_disk_reserve(self):
-        self.assertEqual(self.ingest(self.project.key, events=[interaction(self.recording)]).status_code, 503)
-        self.assertFalse(Event.objects.exists())
+    @override_settings(MIN_FREE_MB=0, MAX_DB_MB=4096)
+    def test_ingestion_readiness_is_public_uncached_and_read_only(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.anonymous.get("/ready/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True})
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertFalse(response.cookies)
+        self.assertTrue(all(query["sql"].startswith("SELECT ") for query in queries))
+
+    @override_settings(MIN_FREE_MB=0, MAX_DB_MB=4096)
+    def test_ingestion_readiness_tracks_storage_and_recovers(self):
+        event = interaction(self.recording)
+        for limits in ({"MIN_FREE_MB": 10**15}, {"MAX_DB_MB": 0}):
+            with self.subTest(limits=limits):
+                with self.settings(**limits):
+                    response = self.anonymous.get("/ready/")
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json(), {"ok": False})
+                    self.assertIn("no-store", response["Cache-Control"])
+                    health = self.anonymous.get("/health/")
+                    self.assertEqual(health.status_code, 200)
+                    self.assertEqual(health.json(), {"ok": True})
+                    upload = self.ingest(self.project.key, events=[event])
+                    self.assertEqual(upload.status_code, 503)
+                    self.assertEqual(upload["Retry-After"], "60")
+                    self.assertFalse(Event.objects.exists())
+                recovered = self.anonymous.get("/ready/")
+                self.assertEqual(recovered.status_code, 200)
+                self.assertEqual(recovered.json(), {"ok": True})
+        self.assertEqual(self.ingest(self.project.key, events=[event]).status_code, 204)
+
+    def test_ingestion_readiness_rejects_post(self):
+        response = self.client.post("/ready/")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "GET")
 
     def test_delete_account_requires_password_and_preserves_other_projects(self):
         self.owner.set_password(PASSWORD)
