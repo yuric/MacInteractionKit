@@ -19,7 +19,7 @@ Use a domain you control, public DNS pointing at this host and open ports 80 and
 
 1. Set `MIK_URL=https://analytics.example.com` in `.env`, substituting your own origin without a path.
 2. Run the commands below. For a private instance, set `MIK_SIGNUP=closed` before starting and create a user with the command below. Leave signup open to allow other developers to register independently.
-3. Check `/health/`, register your project and test one opted-in session on a development build.
+3. Check `/health/` and `/ready/`, register your project and test one opted-in session on a development build.
 
 ```sh
 export COMPOSE_FILE=compose.yaml:compose.https.yaml
@@ -45,7 +45,9 @@ The default deployment targets a single host with local persistent storage. Use 
 | `MIK_MAX_DB_MB` | 4096 | Pause ingestion when live SQLite pages reach this many MiB. |
 | `MIK_MIN_FREE_MB` | 256 | Pause ingestion if free space falls below this many MiB. |
 
-These checks apply at ingestion. Total disk usage can exceed the configured database limit. Keep headroom for the WAL, pending writes, snapshots and other services. An hour at 10 pointer samples per second can add up to 36,000 events per window. Movement is disabled by default. Keep recording opt-in and use static IDs only.
+Use `GET /health/` for liveness and monitor `GET /ready/` separately for ingestion readiness. The readiness probe needs no credentials and returns uncached JSON. HTTP 200 with `{"ok": true}` means both storage checks pass. Alert on HTTP 503 with `{"ok": false}` and check free space on the data volume and live SQLite page usage against the configured limits. Docker uses `/health/` for its health check.
+
+Total disk usage can exceed the configured database limit. Keep headroom for the WAL, pending writes, snapshots and other services. An hour at 10 pointer samples per second can add up to 36,000 events per window. Movement is disabled by default. Keep recording opt-in and use static IDs only.
 
 Use `docker compose logs --tail=60 kit` for diagnostics, `docker compose exec kit python manage.py prune` for immediate cleanup and `docker compose exec kit python manage.py changepassword USERNAME` for a verified account recovery. There is no email reset flow. Operators can access the database. Protect backups, login credentials and administrative access accordingly.
 
@@ -82,7 +84,7 @@ Sign in at [localhost:8220](http://localhost:8220/) and check an export before r
 
 The SDK posts JSON to `/v1/batch` using `Authorization: Bearer mik_…`. An app key is deliberately public and grants upload access only. It cannot authenticate an installation or prove that an event is genuine. Never authorize sensitive actions from analytics. Rotating the key cuts off every build using the old key.
 
-A batch has one `events` array of 1–100 schema 1 events and a 128 KiB size limit. See the [validator](kit/validation.py) and [synthetic trace](../sample-events.ndjson). Requests validate atomically. Retries deduplicate by app, recording UUID and sequence number. Success returns 204. Browser requests carrying Origin or Sec-Fetch-Site are rejected. HTTP 429 indicates a rate or app limit. HTTP 503 can indicate a storage limit. The SDK buffers a bounded queue in memory, so interrupted delivery can leave gaps.
+A batch has one `events` array of 1–100 schema 1 events and a 128 KiB size limit. See the [validator](kit/validation.py) and [synthetic trace](../sample-events.ndjson). Requests validate atomically. Retries deduplicate by app, recording UUID and sequence number. Success returns 204. Browser requests carrying Origin or Sec-Fetch-Site are rejected. HTTP 429 indicates a rate or app limit. When a storage limit blocks an upload, the service returns HTTP 503 with `Retry-After: 60`. The SDK buffers a bounded queue in memory, so interrupted delivery can leave gaps.
 
 Recordings are per window, not unique people. Count `sectionEntered` for visits. Sum the incremental durations from `sectionTime` checkpoints and `sectionLeft` tails. UTC trend buckets use receipt time. Session duration is the maximum elapsed time observed. The dashboard ranks up to 100 entries per category and lists the latest sessions first. Long sessions play in pages. The owner can export all retained events as newline-delimited JSON.
 
