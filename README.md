@@ -145,22 +145,24 @@ Upgrade the collector before enabling screenshots; older collectors reject frame
 
 For AppKit, pass `screenshots: true` to `MacInteractionWindow(window, projectKey: "mik_...", enabled: sharing, visualReplay: true, screenshots: true)`. The connected integration keeps at most eight images waiting, drops the oldest first, honors `Retry-After` and discards waiting images when consent is withdrawn.
 
-With your own transport, enable screenshots on the recorder and upload each image from its `frames` handler. The `frame` event still reaches your receive callback like any other event. Without a handler, nothing is rendered.
+With your own transport, enable screenshots on the recorder and hand each image from its `frames` handler to an `InteractionFrameDelivery`. It uploads one image at a time beside the event queue, keeps at most eight waiting, drops the oldest first and retries a `.retry` result five times. The `frame` event still reaches your receive callback like any other event. Without a handler, nothing is rendered.
 
 ```swift
 let recorder = InteractionRecorder(app: "myApp", captureArea: .windowContent, checkpointInterval: .seconds(5),
                                    visualReplay: true, screenshots: true) { event in queue.enqueue(event) }
-recorder.frames = { frame in
-    Task {
-        var request = try InteractionBatch.frameRequest(for: frame, server: collector)
-        request.setValue("Bearer mik_...", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await session.data(for: request)
-        // 204 is stored. Retry 408, 429 and 5xx, after Retry-After when present. Drop other statuses.
-    }
+let images = InteractionFrameDelivery { frame in
+    guard var request = try? InteractionBatch.frameRequest(for: frame, server: collector) else { return .discard }
+    request.setValue("Bearer mik_...", forHTTPHeaderField: "Authorization")
+    guard let (_, response) = try? await session.data(for: request),
+          let status = (response as? HTTPURLResponse)?.statusCode else { return .retry }
+    // 204 is stored. Retry 408, 429 and 5xx, after Retry-After when present. Drop other statuses.
+    return status == 204 ? .accepted : [408, 429].contains(status) || status >= 500 ? .retry : .discard
 }
+recorder.frames = { images.enqueue($0) }
+// When consent is withdrawn: recorder.cancel(); queue.cancel(); images.cancel()
 ```
 
-`frameRequest(for:server:)` takes the collector origin and builds a `PUT` with `Content-Type: image/jpeg` and no credentials. Keep only a few unsent images in memory. Screenshots use far more storage and bandwidth than events. Self-hosted collectors cap stored image bytes per app with `MIK_MAX_FRAME_MB`. Exports list `frame` events with their hashes, not the images, so the offline viewer shows outlines.
+`frameRequest(for:server:)` takes the collector origin and builds a `PUT` with `Content-Type: image/jpeg` and no credentials. Screenshots use far more storage and bandwidth than events. Self-hosted collectors cap stored image bytes per app with `MIK_MAX_FRAME_MB`. Exports list `frame` events with their hashes, not the images, so the offline viewer shows outlines.
 
 The dashboard lists exact active and focused milliseconds for each section. Focused time includes idle time in the frontmost key window. Active time stops accruing after a minute without eligible pointer activity. The next click or other eligible activity restarts it.
 

@@ -109,7 +109,7 @@ final class ConnectedScope {
         let configuration: ConnectedConfiguration
         let recorder: InteractionRecorder
         let delivery: InteractionDelivery
-        let uploader: FrameUploader?
+        let uploader: InteractionFrameDelivery?
 
         init(configuration: ConnectedConfiguration, captureArea: InteractionRecorder.CaptureArea) {
             self.configuration = configuration
@@ -126,7 +126,7 @@ final class ConnectedScope {
                 }
             }
             if configuration.screenshots {
-                let uploader = FrameUploader { (try? await transport.put($0)) ?? .retry }
+                let uploader = InteractionFrameDelivery { (try? await transport.put($0)) ?? .retry }
                 recorder.frames = { [weak uploader] in uploader?.enqueue($0) }
                 self.uploader = uploader
             } else {

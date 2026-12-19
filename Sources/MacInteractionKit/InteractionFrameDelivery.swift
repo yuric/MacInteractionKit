@@ -1,20 +1,30 @@
 /// Uploads screenshot bytes one at a time beside the ordered event queue, never inside
-/// it. At most eight images wait, including the one sending. A full queue drops its oldest.
+/// it. At most eight images wait, including the one sending, and a full queue drops its
+/// oldest. A `.retry` result is retried five times with backoff, then the image is dropped,
+/// because a newer image is worth more than an old one. Feed it from
+/// `InteractionRecorder.frames` and keep the instance alive while sharing is on.
 @MainActor
-final class FrameUploader {
-    enum Result: Sendable { case done, retry, drop }
-
-    static let capacity = 8
-    private let put: @Sendable (InteractionFrame) async -> Result
+public final class InteractionFrameDelivery {
+    public static let capacity = 8
+    private let put: @Sendable (InteractionFrame) async -> DeliveryResult
     private let timing: InteractionDelivery.Timing
     private var queue: [InteractionFrame] = []
     private var task: Task<Void, Never>?
     private var isCancelled = false
 
-    var pendingCount: Int { queue.count + (task == nil ? 0 : 1) }
-    private(set) var droppedCount = 0
+    /// Images waiting, including the one sending.
+    public var pendingCount: Int { queue.count + (task == nil ? 0 : 1) }
+    /// Images dropped for overflow, a discard result, exhausted retries or cancellation.
+    public private(set) var droppedCount = 0
 
-    init(timing: InteractionDelivery.Timing = .continuous, put: @escaping @Sendable (InteractionFrame) async -> Result) {
+    /// `put` uploads one image, for example with `InteractionBatch.frameRequest(for:server:)`,
+    /// and returns `.accepted` for HTTP 204, `.retry` for 408, 429 and 5xx, else `.discard`.
+    /// Honor Retry-After inside `put`. It must return promptly once its task is cancelled.
+    public convenience init(put: @escaping @Sendable (InteractionFrame) async -> DeliveryResult) {
+        self.init(timing: .continuous, put: put)
+    }
+
+    init(timing: InteractionDelivery.Timing, put: @escaping @Sendable (InteractionFrame) async -> DeliveryResult) {
         self.timing = timing
         self.put = put
     }
@@ -23,7 +33,7 @@ final class FrameUploader {
         task?.cancel()
     }
 
-    func enqueue(_ frame: InteractionFrame) {
+    public func enqueue(_ frame: InteractionFrame) {
         guard !isCancelled else { return }
         if pendingCount == Self.capacity, !queue.isEmpty {
             queue.removeFirst()
@@ -33,8 +43,8 @@ final class FrameUploader {
         startIfReady()
     }
 
-    /// Purges waiting images and cancels the active upload, like InteractionDelivery.cancel().
-    func cancel() {
+    /// Purges waiting images and cancels the active upload. Call it when consent is withdrawn.
+    public func cancel() {
         guard !isCancelled else { return }
         isCancelled = true
         droppedCount += pendingCount
@@ -47,7 +57,6 @@ final class FrameUploader {
         guard task == nil, !queue.isEmpty else { return }
         let frame = queue.removeFirst()
         task = Task { [weak self, put, timing] in
-            // A newer image is worth more than an old one, so retries are limited.
             for step in 0... {
                 let result = await put(frame)
                 guard !Task.isCancelled else { return }
@@ -65,8 +74,8 @@ final class FrameUploader {
         }
     }
 
-    private func complete(_ result: Result) {
-        if result != .done { droppedCount += 1 }
+    private func complete(_ result: DeliveryResult) {
+        if result != .accepted { droppedCount += 1 }
         task = nil
         startIfReady()
     }

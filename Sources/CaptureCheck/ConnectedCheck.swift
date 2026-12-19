@@ -249,13 +249,13 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     let queue = InteractionDelivery { await sender.send($0) }
     let custom = InteractionRecorder(app: "leverage", captureArea: .windowContent, checkpointInterval: .seconds(5),
                                      visualReplay: true, screenshots: true) { event in queue.enqueue(event) }
-    custom.frames = { frame in
-        Task {
-            var request = try InteractionBatch.frameRequest(for: frame, server: server)
-            request.setValue(customKey, forHTTPHeaderField: "Authorization")
-            _ = try await client.data(for: request)
-        }
+    let images = InteractionFrameDelivery { frame in
+        guard var request = try? InteractionBatch.frameRequest(for: frame, server: server) else { return .discard }
+        request.setValue(customKey, forHTTPHeaderField: "Authorization")
+        let status = ((try? await client.data(for: request))?.1 as? HTTPURLResponse)?.statusCode
+        return status == 204 ? .accepted : .retry
     }
+    custom.frames = { images.enqueue($0) }
     let customView = NSHostingView(rootView: ConnectedControls(model: model)
         .recordInteractions(custom, section: Section.board, enabled: true))
     w.contentView = customView
@@ -266,6 +266,7 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     custom.finish()
     queue.flush()
     try await awaitReceipt("custom-batch")
+    images.cancel()
     w.contentView = nil
     client.finishTasksAndInvalidate()
     // Keep the detached hosting view alive past the queued pointer event's deadline.

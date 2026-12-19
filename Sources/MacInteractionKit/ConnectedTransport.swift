@@ -193,8 +193,8 @@ actor ConnectedTransport {
     }
 
     /// Waits for both the batch and the frame Retry-After deadlines. Throws on transport errors.
-    func put(_ frame: InteractionFrame) async throws -> FrameUploader.Result {
-        guard let url = configuration.frameURL(for: frame.sha256) else { return .drop }
+    func put(_ frame: InteractionFrame) async throws -> DeliveryResult {
+        guard let url = configuration.frameURL(for: frame.sha256) else { return .discard }
         if let deadline = [retryAfter, frameRetryAfter].compactMap({ $0 }).max() {
             try await ContinuousClock().sleep(until: deadline)
         }
@@ -209,11 +209,11 @@ actor ConnectedTransport {
         return Self.frameResult(for: http.statusCode)
     }
 
-    static func frameResult(for status: Int) -> FrameUploader.Result {
+    static func frameResult(for status: Int) -> DeliveryResult {
         switch status {
-        case 204: .done
+        case 204: .accepted
         case 408, 429, 500...599: .retry
-        default: .drop
+        default: .discard
         }
     }
 

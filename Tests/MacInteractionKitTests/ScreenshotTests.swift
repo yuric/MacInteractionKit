@@ -141,12 +141,12 @@ private func frame(_ number: Int) -> InteractionFrame {
 }
 
 @Test func frameStatusesMapToDoneRetryOrDrop() {
-    #expect(ConnectedTransport.frameResult(for: 204) == .done)
+    #expect(ConnectedTransport.frameResult(for: 204) == .accepted)
     for status in [408, 429, 500, 503, 599] {
         #expect(ConnectedTransport.frameResult(for: status) == .retry)
     }
     for status in [200, 201, 301, 307, 400, 401, 403, 404, 413, 415, 422] {
-        #expect(ConnectedTransport.frameResult(for: status) == .drop)
+        #expect(ConnectedTransport.frameResult(for: status) == .discard)
     }
 }
 
@@ -347,18 +347,18 @@ struct ScreenshotRecordingTests {
 }
 
 @Suite(.timeLimit(.minutes(1))) @MainActor
-struct FrameUploaderTests {
+struct InteractionFrameDeliveryTests {
     @MainActor
     private final class Collector {
         var attempts: [String] = []
-        var script: [FrameUploader.Result] = []
+        var script: [DeliveryResult] = []
         var holding = false
         var cancellations = 0
-        private var held: CheckedContinuation<FrameUploader.Result, Never>?
+        private var held: CheckedContinuation<DeliveryResult, Never>?
 
-        func put(_ frame: InteractionFrame) async -> FrameUploader.Result {
+        func put(_ frame: InteractionFrame) async -> DeliveryResult {
             attempts.append(frame.sha256)
-            guard holding else { return script.isEmpty ? .done : script.removeFirst() }
+            guard holding else { return script.isEmpty ? .accepted : script.removeFirst() }
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { held = $0 }
             } onCancel: {
@@ -369,15 +369,15 @@ struct FrameUploaderTests {
             }
         }
 
-        func release(_ result: FrameUploader.Result) {
+        func release(_ result: DeliveryResult) {
             holding = false
             held?.resume(returning: result)
             held = nil
         }
     }
 
-    private func uploader(_ collector: Collector) -> FrameUploader {
-        FrameUploader(timing: .init(now: { ContinuousClock.now }, sleepUntil: { _ in }, jitterMultiplier: { 1 })) {
+    private func uploader(_ collector: Collector) -> InteractionFrameDelivery {
+        InteractionFrameDelivery(timing: .init(now: { ContinuousClock.now }, sleepUntil: { _ in }, jitterMultiplier: { 1 })) {
             await collector.put($0)
         }
     }
@@ -390,7 +390,7 @@ struct FrameUploaderTests {
         try await waitUntil { collector.attempts.count == 1 }
         #expect(uploads.pendingCount == 8)
         #expect(uploads.droppedCount == 2)
-        collector.release(.done)
+        collector.release(.accepted)
         try await waitUntil { uploads.pendingCount == 0 }
         #expect(collector.attempts == ([1] + Array(4...10)).map { frame($0).sha256 })
         #expect(uploads.droppedCount == 2)
@@ -398,7 +398,7 @@ struct FrameUploaderTests {
 
     @Test func retriesTransientFailuresAndDropsPermanentOnes() async throws {
         let collector = Collector()
-        collector.script = [.retry, .retry, .done, .drop] + Array(repeating: .retry, count: 6)
+        collector.script = [.retry, .retry, .accepted, .discard] + Array(repeating: .retry, count: 6)
         let uploads = uploader(collector)
         for number in 1...4 { uploads.enqueue(frame(number)) }
         try await waitUntil { uploads.pendingCount == 0 }
