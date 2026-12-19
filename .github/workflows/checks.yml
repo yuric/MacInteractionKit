@@ -50,5 +50,6 @@ jobs:
           node --check Service/static/kit/site.js
           node --check Service/static/kit/profile.js
           docker compose exec -T kit python manage.py backup | tar -tzf - | grep -x 'service.sqlite3'
+          docker compose exec -T kit python manage.py prune
       - if: always()
         run: docker compose down --volumes

@@ -13,17 +13,18 @@ public final class MacInteractionWindow {
 
     /// Pass a public ingestion token or use MACINTERACTIONKIT_TOKEN from the environment
     /// or Info.plist. Call update before showing sensitive content or replacing the root.
+    /// `screenshots` uploads a JPEG of the content view after clicks and section changes.
     public init?(
         _ window: NSWindow, projectKey: String? = nil, enabled: Bool, movement: Bool = false,
-        paused: Bool = false, visualReplay: Bool = false, server: URL? = nil
+        paused: Bool = false, visualReplay: Bool = false, screenshots: Bool = false, server: URL? = nil
     ) {
         let config: ConnectedConfiguration?
         if let projectKey {
             config = ConnectedConfiguration(key: projectKey,
                                             server: server ?? URL(string: "https://macinteractionkit.ageoflever.com")!,
-                                            visualReplay: visualReplay)
+                                            visualReplay: visualReplay, screenshots: screenshots)
         } else {
-            config = ConnectedConfiguration(server: server, visualReplay: visualReplay)
+            config = ConnectedConfiguration(server: server, visualReplay: visualReplay, screenshots: screenshots)
         }
         guard let config, let root = window.contentView else { return nil }
         self.configuration = config

@@ -174,7 +174,7 @@ enum LayoutDiscovery {
         return true
     }
 
-    private static func hostingView(of marker: NSView) -> NSView? {
+    static func hostingView(of marker: NSView) -> NSView? {
         var current = marker.superview
         while let view = current {
             if view is HostingSurface { return view }

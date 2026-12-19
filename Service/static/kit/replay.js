@@ -10,7 +10,8 @@
     ["controlsChanged", ["Controls changed", "control"]],
     ["pointerDown", ["Pointer press", "press"]],
     ["movement", ["Pointer sample", "sample"]],
-    ["outcome", ["Outcome", "outcome"]]
+    ["outcome", ["Outcome", "outcome"]],
+    ["frame", ["Screenshot", "frame"]]
   ]);
   const pageSize = 24;
   const markerBins = 1024;
@@ -47,6 +48,30 @@
       nodes.push({ role: item.role, id: item.id || "", x, y, w, h });
     }
     return { width, height, ratio: width / height, nodes };
+  }
+
+  // A screenshot reference: a real SHA-256 or a short demo name, plus its point and pixel sizes.
+  function readFrame(raw) {
+    const size = (value, limit) => pair(value) && value.every(n => integer(n, 1) && n <= limit);
+    if (typeof raw.frame !== "string" || !/^(?:[0-9a-f]{64}|[a-z0-9-]{1,64})$/.test(raw.frame) ||
+        !size(raw.viewport, 100000) || !size(raw.pixels, 8192)) return null;
+    const [width, height] = raw.viewport;
+    return { frame: raw.frame, width, height, ratio: width / height };
+  }
+
+  function previousFrame(host, previousSequence) {
+    if (!previousSequence) return null;
+    const script = host.ownerDocument.getElementById("replay-previous-frame");
+    if (!script || script.type !== "application/json") return null;
+    try {
+      const raw = JSON.parse(script.textContent);
+      if (raw?.schema === 1 && raw.kind === "frame" && integer(raw.sequence, 1) &&
+          raw.sequence <= previousSequence && integer(raw.elapsedMS, 0)) {
+        const still = readFrame(raw);
+        if (still) return { recording: raw.recording, time: raw.elapsedMS, still };
+      }
+    } catch { /* A corrupt page hint cannot replace the current page's own data. */ }
+    return null;
   }
 
   function previousLayout(host, previousSequence) {
@@ -90,15 +115,15 @@
   }
 
   function viewportChanged(scene, view, event) {
-    const size = event.geometry || event.snapshot;
+    const size = event.geometry || event.snapshot || event.shot;
     if (!size) return false;
     if (scene) return !matchesLayout(scene, size);
     if (!view) return false;
-    if (event.snapshot) return !matchesLayout(event.snapshot, view);
+    if (event.snapshot || event.shot) return !matchesLayout(event.snapshot || event.shot, view);
     return view.width !== size.width || view.height !== size.height;
   }
 
-  function readTrace(entries, previousSequence, seed) {
+  function readTrace(entries, previousSequence, seed, frameSeed) {
     const events = [];
     let recording = "";
     let skipped = 0;
@@ -114,13 +139,18 @@
         skipped++;
         continue;
       }
+      const shot = raw.kind === "frame" ? readFrame(raw) : null;
+      if (raw.kind === "frame" && !shot) {
+        skipped++;
+        continue;
+      }
       recording = raw.recording;
       const isPointer = raw.kind === "pointerDown" || raw.kind === "movement";
       events.push({
         sequence: raw.sequence, time: raw.elapsedMS, kind: raw.kind, section: label(raw.section),
         active: raw.activeMS, focused: raw.keyWindowMS,
         control: label(raw.control), app: label(raw.app), build: label(raw.build),
-        controls: inventory(raw.controls), catalog: inventory(raw.catalog), snapshot,
+        controls: inventory(raw.controls), catalog: inventory(raw.catalog), snapshot, shot,
         role: raw.role === "control" ? undefined : roles.get(raw.role), button: raw.button,
         isPointer, geometry: isPointer ? readGeometry(raw) : null
       });
@@ -135,6 +165,7 @@
     let previous = null;
     let view = null;
     let scene = null;
+    let still = null;
     let controls = [];
     let lastPress = -1;
     let context = 0;
@@ -153,15 +184,18 @@
       const navigation = event.kind === "sectionEntered" || event.kind === "sectionLeft" ||
         event.section !== (previous ?? seed)?.section;
       if (!previous && seed?.recording === recording && seed.time <= event.time) scene = seed.scene;
+      if (!previous && frameSeed?.recording === recording && frameSeed.time <= event.time) still = frameSeed.still;
       const resized = viewportChanged(scene, view, event);
       if (event.gap || navigation || resized || (event.isPointer && !event.geometry)) {
         view = scene = action = null;
         lastPress = -1;
         context++;
       }
+      if (event.gap) still = null;
       if (navigation || event.gap) controls = [];
       if (event.kind === "sectionEntered" || event.kind === "controlsChanged") controls = event.controls;
       if (event.snapshot) scene = event.snapshot;
+      if (event.shot) still = event.shot;
       if (event.geometry) view = event.geometry;
       if (event.gap || (previous && previous.section !== event.section && event.kind !== "sectionEntered")) {
         lastClick = null;
@@ -190,10 +224,12 @@
       if (!sections.has(event.section) && sections.size < 512) sections.set(event.section, {});
       const section = sections.get(event.section);
       if (section) {
-        // SwiftUI settles just after entry. Jump to the first actual layout if
-        // it immediately follows entry, without hiding intervening actions.
-        if (event.snapshot && previous?.kind === "sectionEntered" && event.time - previous.time <= 500 &&
-            !event.gap && section.index === previous.index) section.index = event.index;
+        // SwiftUI settles just after entry. Jump to the first actual layout, then to the
+        // first screenshot, if each immediately follows, without hiding intervening actions.
+        if ((event.snapshot || event.shot) && (previous?.kind === "sectionEntered" || previous?.kind === "layout") &&
+            event.time - previous.time <= 600 && !event.gap && section.index === previous.index) {
+          section.index = event.index;
+        }
         section.index ??= event.index;
         if ((event.kind === "sectionTime" || event.kind === "sectionLeft") && integer(event.active, 0)) {
           section.active = (section.active || 0) + event.active;
@@ -206,6 +242,7 @@
       event.action = action;
       event.clickIndex = clicks.length - 1;
       event.scene = scene;
+      event.still = still;
       event.inventory = controls;
       event.view = view;
       event.lastPress = lastPress;
@@ -235,6 +272,7 @@
       const more = event.controls.length - 4;
       pieces.push(event.controls.slice(0, 4).join(", ") + (more > 0 ? " +" + count.format(more) : ""));
     }
+    if (event.shot) pieces.push(count.format(event.shot.width) + " × " + count.format(event.shot.height) + " pt");
     if (event.snapshot) pieces.push(count.format(event.snapshot.nodes.length) +
       (event.snapshot.nodes.length === 1 ? " control" : " controls"));
     if (event.geometry) pieces.push(number.format(event.geometry.x) + ", " + number.format(event.geometry.y) + " pt");
@@ -272,7 +310,8 @@
     const value = Number(host.dataset.previous);
     const previousSequence = integer(value, 1) ? value : 0;
     const { events, presses, clicks, sections, missing, skipped } =
-      readTrace(entries, previousSequence, previousLayout(host, previousSequence));
+      readTrace(entries, previousSequence, previousLayout(host, previousSequence),
+               previousFrame(host, previousSequence));
     const start = previousSequence ? events[0]?.time ?? 0 : 0;
     const duration = events.at(-1)?.time ?? 0;
     const durationDisplay = timecode(duration);
@@ -353,7 +392,12 @@
     const callout = node("div", "callout");
     const pointer = node("div", "pointer");
     const rings = Array.from({ length: 6 }, () => node("span", "ring"));
-    viewport.append(surface, ...rings, pointer, callout);
+    const picture = node("img", "frame");
+    picture.alt = "";
+    picture.decoding = "async";
+    picture.hidden = true;
+    picture.draggable = false;
+    viewport.append(picture, surface, ...rings, pointer, callout);
     const stageMessage = node("div", "stage-message");
     const crosshair = node("span", "crosshair");
     const message = node("strong", "message");
@@ -464,6 +508,8 @@
     let renderedEventSize;
     let renderedScene = null;
     let renderedInventory = null;
+    let renderedStill = null;
+    let stillVisible = false;
     let renderedAction = null;
     let activeSection = null;
     let activeTarget = null;
@@ -471,6 +517,47 @@
     let listStart = -1;
     let listRows = [];
     let activeRow = null;
+
+    const template = typeof host.dataset.frames === "string" && host.dataset.frames.includes("{frame}")
+      ? host.dataset.frames : "";
+    const failed = new Set();
+    const loaded = new Set();
+    const preloading = new Set();
+    const nextShot = new Array(events.length).fill(-1);
+    for (let i = events.length - 2, upcoming = events[events.length - 1]?.shot ? events.length - 1 : -1; i >= 0; i--) {
+      nextShot[i] = upcoming;
+      if (events[i].shot) upcoming = i;
+    }
+    const frameURL = id => template.replace("{frame}", encodeURIComponent(id));
+
+    function rerender() {
+      if (disposed) return;
+      renderedEvent = undefined;
+      renderStage(currentIndex);
+    }
+
+    function preload(index) {
+      const next = events[nextShot[index]]?.shot;
+      if (!template || !next || failed.has(next.frame) || loaded.has(next.frame) || preloading.has(next.frame)) return;
+      preloading.add(next.frame);
+      const image = new browser.Image();
+      // The preload can finish after the visible <img> has already loaded the same file.
+      image.onload = () => { loaded.add(next.frame); if (renderedStill?.frame === next.frame && !stillVisible) rerender(); };
+      image.onerror = () => { failed.add(next.frame); if (renderedStill?.frame === next.frame) rerender(); };
+      image.src = frameURL(next.frame);
+    }
+
+    picture.addEventListener("load", () => {
+      const id = renderedStill?.frame;
+      if (!id) return;
+      loaded.add(id);
+      if (!stillVisible) rerender();
+    }, { signal: listeners.signal });
+    picture.addEventListener("error", () => {
+      if (!renderedStill) return;
+      failed.add(renderedStill.frame);
+      rerender();
+    }, { signal: listeners.signal });
 
     function drawTimeline() {
       const width = markerCanvas.clientWidth;
@@ -663,13 +750,31 @@
         elapsed < events[index + 1].time);
       const view = insideGap ? null : event?.view ?? null;
       const scene = insideGap ? null : event?.scene ?? null;
-      const size = scene || view;
+      // Screenshots only appear when their size agrees with whatever else describes the viewport.
+      const candidate = insideGap || !template ? null : event?.still ?? null;
+      const known = scene || view;
+      const wanted = candidate && !failed.has(candidate.frame) &&
+        (!known || (candidate.width === Math.ceil(known.width) && candidate.height === Math.ceil(known.height)))
+        ? candidate : null;
+      const visible = Boolean(wanted && loaded.has(wanted.frame));
+      const size = known || wanted;
 
       if (event !== renderedEvent || insideGap !== renderedGap) {
         const current = insideGap ? null : event;
         const action = events[current?.action] ?? null;
         const ids = scene?.nodes.length ? null : current?.inventory ?? null;
         const refresh = scene !== renderedScene || ids !== renderedInventory || action !== renderedAction;
+        if (wanted !== renderedStill) {
+          if (wanted) picture.src = frameURL(wanted.frame);
+          else picture.removeAttribute("src");
+          picture.hidden = !wanted;
+          renderedStill = wanted;
+        }
+        if (visible !== stillVisible) {
+          viewport.classList.toggle("has-frame", visible);
+          stillVisible = visible;
+        }
+        preload(index);
         if (scene !== renderedScene) drawScene(scene);
         if (ids !== renderedInventory || !renderedEvent) drawInventory(ids);
         if (refresh || insideGap !== renderedGap) drawCaption(action, insideGap);
@@ -693,7 +798,7 @@
         }
         section.value.textContent = name || "—";
         control.value.textContent = action?.control || "—";
-        mode.textContent = scene?.nodes.length ? "Recorded layout" : ids?.length ? "Approximate" : "Schematic";
+        mode.textContent = visible ? "Screenshot" : scene?.nodes.length ? "Recorded layout" : ids?.length ? "Approximate" : "Schematic";
         message.textContent = !events.length ? "No replay data"
           : insideGap ? "Missing events in this interval"
           : current?.kind === "sectionLeft" ? "Left " + readable(current.section)

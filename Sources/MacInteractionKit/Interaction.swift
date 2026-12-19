@@ -4,7 +4,7 @@ import SwiftUI
 /// Only static product vocabulary, opaque IDs, timing and geometry belong here.
 public struct Interaction: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
-        case sectionEntered, sectionLeft, controlsChanged, pointerDown, movement, outcome, layout
+        case sectionEntered, sectionLeft, controlsChanged, pointerDown, movement, outcome, layout, frame
     }
 
     /// A visible control. Rectangles use whole points from the top left of the viewport.
@@ -43,12 +43,17 @@ public struct Interaction: Codable, Sendable {
     public internal(set) var activeMS: Int? = nil
     /// A complete, bounded replacement of the previous visual layout. Empty clears it.
     public internal(set) var nodes: [LayoutNode]? = nil
+    /// Lowercase hex SHA-256 of a screenshot's JPEG bytes. Frame events only.
+    public internal(set) var frame: String? = nil
+    /// Pixel width and height of that JPEG. The viewport stays in whole points.
+    public internal(set) var pixels: [Int]? = nil
     // Only the connected transport exposes a separate wire kind for checkpoints.
     var isTimingCheckpoint = false
 
     private enum CodingKeys: String, CodingKey {
         case schema, app, build, recording, sequence, elapsedMS, section, kind
         case catalog, controls, role, control, point, viewport, button, keyWindowMS, activeMS, nodes
+        case frame, pixels
     }
 }
 

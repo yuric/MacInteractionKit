@@ -27,7 +27,7 @@ def configuration_download(token):
    MacInteractionKit.plist into it. For a generated plist, keep Generate
    Info.plist File set to Yes and set Info.plist File to the project-relative
    path of MacInteractionKit.plist.
-4. Add the MacInteractionKit package (1.5.0 or later). Use the shorter
+4. Add the MacInteractionKit package (1.6.0 or later). Use the shorter
    modifier on your app setup page, including server for self-hosting.
    Build, opt in, click, then open the dashboard.
 

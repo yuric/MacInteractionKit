@@ -10,3 +10,4 @@
 !Service/static/**/*.svg
 !Service/static/**/*.webp
 !Service/templates/**/*.html
+!Service/kit/demo_frames/*.jpg

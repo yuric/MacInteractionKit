@@ -47,5 +47,7 @@
     <tbody>{% for row in rows %}<tr><td><a class="more" href="{% if demo %}{% url 'demo_recording' row.recording %}{% else %}{% url 'recording' project.pk row.recording %}{% endif %}" aria-label="Replay {{ row.short }}"><span class="play"></span>{{ row.short }}</a></td><td>{{ row.latest|date:"M j, H:i" }}</td><td>{{ row.build_id }}</td><td>{{ row.duration }}</td><td>{{ row.engaged }}</td><td>{{ row.clicks }}</td><td>{{ row.count }}</td></tr>{% endfor %}</tbody></table></div>
     {% include 'pages.html' %}
   </div>
+  {% if not demo %}<details class="panel"><summary>Delete all recordings</summary>
+  <form action="{% url 'delete_recordings' project.pk %}" method="post">{% csrf_token %}<p>Delete every recording and screenshot of this app permanently? Type <b>{{ project.name }}</b> to confirm.</p><input name="confirm" autocomplete="off" required aria-label="App name"> <button class="btn danger">Delete all recordings</button></form></details>{% endif %}
   {% endif %}
 </section>{% endblock %}

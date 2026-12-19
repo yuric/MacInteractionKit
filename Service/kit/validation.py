@@ -1,5 +1,6 @@
 """Validate schema 1 interaction batches before persisting them."""
 
+import hashlib
 import json
 import re
 
@@ -10,12 +11,15 @@ MAX_INVENTORY = 512
 MAX_LAYOUT_NODES = 128
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_VIEWPORT = 100_000
+MAX_FRAME_BYTES = 1_048_576
+MAX_FRAME_PIXELS = 8192
 
 _PRODUCT_NAME = re.compile(r"[A-Za-z0-9._-]{1,160}")
 _DECLARED_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _RECORDING = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 )
+FRAME_HASH = re.compile(r"[0-9a-f]{64}")
 _BASE_FIELDS = {"schema", "app", "build", "recording", "sequence", "elapsedMS", "section", "kind"}
 _KIND_FIELDS = {
     "sectionEntered": ({"controls"}, {"catalog"}),
@@ -26,6 +30,7 @@ _KIND_FIELDS = {
     "movement": ({"point", "viewport"}, set()),
     "outcome": ({"control"}, set()),
     "layout": ({"viewport", "nodes"}, set()),
+    "frame": ({"viewport", "pixels", "frame"}, set()),
 }
 # Roles admitted by InteractionRecorder.control(at:in:).
 _ROLES = {
@@ -41,6 +46,52 @@ class InvalidBatch(ValueError):
 
 class BatchTooLarge(InvalidBatch):
     """The request exceeds the byte or event limit."""
+
+
+class InvalidFrame(ValueError):
+    """The uploaded image is not a JPEG matching its hash."""
+
+
+class FrameTooLarge(InvalidFrame):
+    """The uploaded image exceeds the byte limit."""
+
+
+def parse_frame(sha: str, body: bytes) -> tuple[int, int]:
+    """Check an uploaded JPEG against its hash and return its (width, height) in pixels."""
+    if len(body) > MAX_FRAME_BYTES:
+        raise FrameTooLarge(f"Frame exceeds {MAX_FRAME_BYTES} bytes")
+    if not FRAME_HASH.fullmatch(sha) or hashlib.sha256(body).hexdigest() != sha:
+        raise InvalidFrame("Frame does not match its hash")
+    if body[:3] != b"\xff\xd8\xff":
+        raise InvalidFrame("Frame is not a JPEG")
+    position = 2
+    while position + 4 <= len(body):
+        if body[position] != 0xFF:
+            raise InvalidFrame("Malformed JPEG marker")
+        marker = body[position + 1]
+        if marker == 0xFF:  # fill byte
+            position += 1
+            continue
+        if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+            position += 2
+            continue
+        if marker in (0xD9, 0xDA):  # image data begins before any supported frame header
+            break
+        length = int.from_bytes(body[position + 2:position + 4], "big")
+        if length < 2 or position + 2 + length > len(body):
+            raise InvalidFrame("Truncated JPEG segment")
+        if marker in (0xC0, 0xC1, 0xC2):
+            if length < 8:
+                raise InvalidFrame("Truncated JPEG frame header")
+            height = int.from_bytes(body[position + 5:position + 7], "big")
+            width = int.from_bytes(body[position + 7:position + 9], "big")
+            if not 1 <= width <= MAX_FRAME_PIXELS or not 1 <= height <= MAX_FRAME_PIXELS:
+                raise InvalidFrame("Invalid frame dimensions")
+            return width, height
+        if marker in (0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            raise InvalidFrame("Unsupported JPEG encoding")
+        position += 2 + length
+    raise InvalidFrame("Missing JPEG frame header")
 
 
 def parse_batch(body: bytes) -> list[dict]:
@@ -114,6 +165,14 @@ def _validate_event(event: object) -> None:
         _validate_geometry(event["point"], event["viewport"])
     if kind == "layout":
         _validate_layout(event["viewport"], event["nodes"])
+    if kind == "frame":
+        _validate_viewport(event["viewport"], "frame viewport")
+        pixels = event["pixels"]
+        if not isinstance(pixels, list) or len(pixels) != 2 or any(
+            type(value) is not int or not 1 <= value <= MAX_FRAME_PIXELS for value in pixels
+        ):
+            raise InvalidBatch("Invalid frame pixels")
+        _require_name(event["frame"], FRAME_HASH, "frame")
     if kind == "pointerDown":
         _require_integer(event, "button")
     if kind in ("sectionLeft", "sectionTime"):
@@ -162,11 +221,15 @@ def _validate_geometry(point: object, viewport: object) -> None:
             raise InvalidBatch("Point must be within the viewport")
 
 
-def _validate_layout(viewport: object, nodes: object) -> None:
+def _validate_viewport(viewport: object, label: str) -> None:
     if not isinstance(viewport, list) or len(viewport) != 2 or any(
         type(dimension) is not int or not 0 < dimension <= MAX_VIEWPORT for dimension in viewport
     ):
-        raise InvalidBatch("Invalid layout viewport")
+        raise InvalidBatch(f"Invalid {label}")
+
+
+def _validate_layout(viewport: object, nodes: object) -> None:
+    _validate_viewport(viewport, "layout viewport")
     if not isinstance(nodes, list) or len(nodes) > MAX_LAYOUT_NODES:
         raise InvalidBatch("Invalid layout nodes")
     viewport_width, viewport_height = viewport

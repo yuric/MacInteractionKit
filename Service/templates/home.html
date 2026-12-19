@@ -13,9 +13,9 @@
 <section class="cinema wrap reveal">
   <p class="eyebrow">Session replay</p>
   <h2>Follow the cursor.<br><span>Leave the screen private.</span></h2>
-  <p class="lede">Step through a sample editing session. The player uses original timing and window dimensions to show clicks and optional pointer paths. With visual playback enabled, it can also show generic control geometry. No screenshots, keystrokes or video files.</p>
+  <p class="lede">Step through a sample session in the Leverage Mac app. The player uses original timing and window dimensions to show clicks and optional pointer paths over screenshots of the app’s own window, taken after each click and section change. Screenshots are opt-in. Without them, it shows generic control geometry. There are no keystrokes or video files.</p>
   <div class="wall">
-    <div class="window"><div class="traffic"><i></i><i></i><i></i><b>Luma &nbsp; / &nbsp; Sample recording</b></div>
+    <div class="window"><div class="traffic"><i></i><i></i><i></i><b>{{ app_name|default:"Luma" }} &nbsp; / &nbsp; Sample recording</b></div>
     {% include 'player.html' with events=preview %}</div>
   </div>
   <a class="more" href="{% url 'demo' %}">Browse all sample sessions <span aria-hidden="true">→</span></a>
@@ -48,7 +48,8 @@ Workspace()
         <span>"mik_…"</span>,
         section: route,
         enabled: consent,
-        visualReplay: true
+        visualReplay: true,
+        screenshots: true // optional: the app’s own window after each click
     )</pre></div>
 </section>
 <section id="start" class="wrap reveal">

@@ -3,6 +3,7 @@ import re
 import shutil
 from datetime import timedelta
 from math import ceil
+from pathlib import Path
 
 from django.conf import settings
 from django.contrib import messages
@@ -13,10 +14,11 @@ from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.core.exceptions import RequestDataTooBig
 from django.db import transaction, connection
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Max, Q, Sum
 from django.db.models.functions import Length
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
@@ -24,11 +26,15 @@ from django.views.decorators.http import require_POST, require_GET, require_http
 
 from . import analytics, demo
 from .forms import SignInForm, SignupForm
-from .models import Event, Project, app_key, cutoff
+from .models import Event, Frame, Project, RemovedRecording, app_key, cutoff, drop_unreferenced_frames
 from .xcode import configuration_download
-from .validation import parse_batch, MAX_BYTES, BatchTooLarge
+from .validation import (parse_batch, parse_frame, MAX_BYTES, MAX_FRAME_BYTES, BatchTooLarge, FrameTooLarge,
+                         FRAME_HASH)
 
+APP_NAME = getattr(demo, "APP_NAME", "Luma")
+DEMO_FRAMES_URL = "/demo/frames/{frame}.jpg"
 TOKEN = re.compile(r"Bearer (mik_[A-Za-z0-9_-]{32})")
+DEMO_FRAME = re.compile(r"[a-z0-9-]{1,64}")
 PAGE = 10000
 MAX_LAYOUT_LOOKBACK = 10000
 REPLAY_PAGE_BYTES = 4 * 1024**2
@@ -131,9 +137,57 @@ def collect(request):
     return HttpResponse(status=204)
 
 
+@csrf_exempt
+@require_http_methods(["PUT"])
+def collect_frame(request, sha):
+    # Same trust model as collect(): an upload-only app key, never the browser session.
+    if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+        return HttpResponse(status=403)
+    if request.content_type != "image/jpeg":
+        return HttpResponse(status=415)
+    if limit("ip", client_ip(request), 600):
+        return busy()
+    match = TOKEN.fullmatch(request.headers.get("Authorization", ""))
+    if not match:
+        return HttpResponse(status=401)
+    key = match[1]
+    project = Project.objects.filter(key=key, owner__is_active=True).only("id").first()
+    if project is None:
+        return HttpResponse(status=401)
+    if limit("frame", project.pk, 120):
+        return busy()
+    if not FRAME_HASH.fullmatch(sha):
+        return HttpResponse(status=400)
+    try:
+        if int(request.META.get("CONTENT_LENGTH") or 0) > MAX_FRAME_BYTES:
+            return HttpResponse(status=413)
+        # Read the stream directly: DATA_UPLOAD_MAX_MEMORY_SIZE only guards request.body.
+        body = request.read(MAX_FRAME_BYTES + 1)
+        width, height = parse_frame(sha, body)
+    except FrameTooLarge:
+        return HttpResponse(status=413)
+    except ValueError:
+        return HttpResponse(status=400)
+    if storage_full():
+        return HttpResponse(status=503, headers={"Retry-After": "60"})
+    with transaction.atomic():
+        # Recheck under the same write lock as key rotation and project deletion.
+        if not Project.objects.filter(id=project.pk, key=key, owner__is_active=True).exists():
+            return HttpResponse(status=401)
+        if project.frames.filter(sha256=sha).update(received=timezone.now()):
+            return HttpResponse(status=204)
+        stored = project.frames.aggregate(total=Sum("size"))["total"] or 0
+        if stored + len(body) > settings.MAX_FRAME_MB * 1024**2:
+            return HttpResponse(status=429, headers={"Retry-After": "3600"})
+        Frame.objects.create(project=project, sha256=sha, width=width, height=height,
+                             size=len(body), data=body)
+    return HttpResponse(status=204)
+
+
 @require_GET
 def home(request):
-    return render(request, "home.html", {"preview": demo.trace(0)})
+    return render(request, "home.html", {"preview": demo.trace(0), "app_name": APP_NAME,
+                                         "frames_url": DEMO_FRAMES_URL})
 
 
 @require_http_methods(["GET", "POST"])
@@ -357,8 +411,14 @@ def recording(request, pk, recording):
     layout = None
     if reserve and previous and previous == rows[0]["sequence"] - 1:
         layout = previous_layout(events, rows[0])
+    frame = None
+    if page.has_previous():
+        latest = events.filter(kind="frame", sequence__lt=rows[0]["sequence"]).order_by("-sequence").first()
+        frame = latest.wire() if latest else None
+    # The player substitutes each event's hash for the placeholder.
+    frames_url = reverse("frame_image", args=[pk, "0" * 64]).replace("0" * 64, "{frame}")
     return render(request, "recording.html", dict(project=project, recording=recording, events=rows,
-                  previous=previous, previous_layout=layout,
+                  previous=previous, previous_layout=layout, previous_frame=frame, frames_url=frames_url,
                   page=page, build=rows[0]["build"], size=len(rows)))
 
 
@@ -367,11 +427,45 @@ def recording(request, pk, recording):
 def delete_recording(request, pk, recording):
     project = owned(request, pk)
     with transaction.atomic():
+        shas = set(project.events.filter(recording=recording, kind="frame")
+                   .values_list("detail__frame", flat=True))
         deleted, _ = project.events.filter(recording=recording).delete()
         if deleted:
             project.removals.get_or_create(recording=recording)
+            drop_unreferenced_frames(project, shas)
     messages.success(request, "Recording deleted.")
     return redirect("dashboard", pk=pk)
+
+
+@login_required
+@require_POST
+def delete_recordings(request, pk):
+    project = owned(request, pk)
+    if request.POST.get("confirm") != project.name:
+        messages.error(request, "Type the exact app name to confirm deletion.")
+        return redirect("dashboard", pk=pk)
+    with transaction.atomic():
+        ids = set(project.events.values_list("recording", flat=True).distinct())
+        RemovedRecording.objects.bulk_create(
+            [RemovedRecording(project=project, recording=rid) for rid in ids], ignore_conflicts=True)
+        while batch := list(project.events.values_list("pk", flat=True)[:1000]):
+            Event.objects.filter(pk__in=batch).delete()
+        project.frames.all().delete()
+    messages.success(request, f"{len(ids)} recording{'s' if len(ids) != 1 else ''} deleted.")
+    return redirect("dashboard", pk=pk)
+
+
+@login_required
+@require_GET
+def frame_image(request, pk, sha):
+    project = owned(request, pk)
+    if not FRAME_HASH.fullmatch(sha):
+        raise Http404
+    data = project.frames.filter(sha256=sha).values_list("data", flat=True).first()
+    if data is None:
+        raise Http404
+    return HttpResponse(bytes(data), content_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400, immutable"})
 
 
 @login_required
@@ -393,7 +487,7 @@ def export(request, pk):
 def demo_dashboard(request):
     rows, stats = demo.dashboard()
     page = Paginator(rows, 25).get_page(request.GET.get("page"))
-    return render(request, "dashboard.html", dict(project={"name": "Luma"}, demo=True, connected=True,
+    return render(request, "dashboard.html", dict(project={"name": APP_NAME}, demo=True, connected=True,
                   days=14, page=page, rows=page.object_list, **stats))
 
 
@@ -402,6 +496,18 @@ def demo_recording(request, recording):
     for index, rid, _ in demo.directory():
         if recording == rid:
             events = demo.trace(index)
-            return render(request, "recording.html", dict(project={"name": "Luma"}, demo=True,
-                          recording=rid, events=events, build=events[0]["build"], size=len(events)))
+            return render(request, "recording.html", dict(project={"name": APP_NAME}, demo=True,
+                          recording=rid, events=events, build=events[0]["build"], size=len(events),
+                          frames_url=DEMO_FRAMES_URL))
     raise Http404
+
+
+@require_GET
+def demo_frame(request, name):
+    if not DEMO_FRAME.fullmatch(name):
+        raise Http404
+    try:
+        data = (Path(__file__).parent / "demo_frames" / f"{name}.jpg").read_bytes()
+    except OSError:
+        raise Http404 from None
+    return HttpResponse(data, content_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})

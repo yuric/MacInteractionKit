@@ -10,6 +10,7 @@ urlpatterns = [
     path("privacy/", TemplateView.as_view(template_name="privacy.html"), name="privacy"),
     path("demo/", v.demo_dashboard, name="demo"),
     path("demo/<uuid:recording>/", v.demo_recording, name="demo_recording"),
+    path("demo/frames/<slug:name>.jpg", v.demo_frame, name="demo_frame"),
     path("signup/", v.signup, name="signup"),
     path("login/", v.signin, name="login"),
     path("logout/", v.signout, name="logout"),
@@ -25,6 +26,9 @@ urlpatterns = [
     path("apps/<uuid:pk>/export/", v.export, name="export"),
     path("apps/<uuid:pk>/sessions/<uuid:recording>/", v.recording, name="recording"),
     path("apps/<uuid:pk>/sessions/<uuid:recording>/delete/", v.delete_recording, name="delete_recording"),
+    path("apps/<uuid:pk>/frames/<slug:sha>.jpg", v.frame_image, name="frame_image"),
+    path("apps/<uuid:pk>/recordings/delete/", v.delete_recordings, name="delete_recordings"),
     path("apps/<uuid:pk>/status/", v.status, name="status"),
     path("v1/batch", v.collect, name="collect"),
+    path("v1/frames/<str:sha>", v.collect_frame, name="collect_frame"),
 ]

@@ -1,4 +1,5 @@
-<div class="replay" data-player data-previous="{{ previous|default:0 }}"></div>
+<div class="replay" data-player data-previous="{{ previous|default:0 }}"{% if frames_url %} data-frames="{{ frames_url }}"{% endif %}></div>
 {{ events|json_script:"replay-data" }}
 {% if previous_layout %}{{ previous_layout|json_script:"replay-previous-layout" }}{% endif %}
+{% if previous_frame %}{{ previous_frame|json_script:"replay-previous-frame" }}{% endif %}
 <noscript>Enable JavaScript to play the event recording.</noscript>
