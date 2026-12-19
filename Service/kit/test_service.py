@@ -1,5 +1,7 @@
 import json
 import plistlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 from datetime import timedelta
 from io import BytesIO, StringIO
@@ -15,8 +17,10 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.html import json_script
 
-from .models import Event, Project
-from .validation import MAX_BYTES, MAX_LAYOUT_NODES
+import hashlib
+
+from .models import Event, Frame, Project
+from .validation import MAX_BYTES, MAX_FRAME_BYTES, MAX_LAYOUT_NODES
 
 
 PASSWORD = "yI3V%Cp86Gx1sR"
@@ -40,6 +44,24 @@ def interaction(recording, **fields):
 def layout(recording, **fields):
     event = {"viewport": [800, 600], "nodes": [], **fields, "kind": "layout"}
     row = interaction(recording, **event)
+    del row["control"]
+    return row
+
+
+def jpeg(width=64, height=48, salt=b""):
+    """A minimal JPEG header (SOI, SOF0, EOI). The salt changes the hash, not the dimensions."""
+    sof = (b"\xff\xc0\x00\x11\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big")
+           + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    return b"\xff\xd8" + sof + salt + b"\xff\xd9"
+
+
+def digest(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def screenshot(recording, body, **fields):
+    row = interaction(recording, **{"kind": "frame", "viewport": [32, 24], "pixels": [64, 48],
+                                    "frame": digest(body), **fields})
     del row["control"]
     return row
 
@@ -72,6 +94,11 @@ class ServiceTests(TestCase):
         if key is not None:
             headers["HTTP_AUTHORIZATION"] = f"Bearer {key}"
         return self.anonymous.post("/v1/batch", body, content_type=content_type, **headers)
+
+    def upload(self, key, body, sha=None, content_type="image/jpeg", **headers):
+        if key is not None:
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {key}"
+        return self.anonymous.put(f"/v1/frames/{sha or digest(body)}", body, content_type=content_type, **headers)
 
     def exported(self):
         response = self.client.get(self.app + "export/")
@@ -163,7 +190,7 @@ class ServiceTests(TestCase):
         page = self.client.get(self.app + "setup/")
         self.assertContains(page, "MACINTERACTIONKIT_TOKEN=" + self.project.key)
         self.assertContains(page, ".macInteractionKit(")
-        self.assertContains(page, "1.5.0")
+        self.assertContains(page, "1.6.0")
         self.assertContains(page, "visualReplay: true")
         self.assertContains(page, 'server: URL(string: "http://localhost:8118")!')
 
@@ -274,21 +301,28 @@ class ServiceTests(TestCase):
         from .validation import parse_batch
         for index in (0, 2, 3, 5, 200):
             rows = trace(index)
-            for start in range(0, len(rows), 100):
-                batch = rows[start:start + 100]
+            # Demo frame events name files in demo_frames. Hash the name to check the wire shape.
+            wire = [dict(e, frame=hashlib.sha256(e["frame"].encode()).hexdigest()) if e["kind"] == "frame" else e
+                    for e in rows]
+            for start in range(0, len(wire), 100):
+                batch = wire[start:start + 100]
                 self.assertEqual(parse_batch(json.dumps({"events": batch}).encode()), batch)
+            frame = None
             for event in rows:
                 if event["kind"] == "sectionEntered":
                     frame = None
+                elif event["kind"] == "frame":
+                    self.assertTrue((Path(__file__).parent / "demo_frames" / f"{event['frame']}.jpg").is_file())
                 elif event["kind"] == "layout":
                     frame = event
                 elif event["kind"] == "pointerDown":
                     self.assertIsNotNone(frame)
                     x, y = event["point"]
-                    matches = [n for n in frame["nodes"] if n.get("id") == event["control"]]
-                    self.assertEqual(len(matches), 1)
-                    left, top, width, height = matches[0]["rect"]
-                    self.assertTrue(left <= x < left + width and top <= y < top + height)
+                    # IDs can repeat (a family of cards). The press must fall in exactly one of them.
+                    hits = [n for n in frame["nodes"] if n.get("id") == event["control"]
+                            and n["rect"][0] <= x < n["rect"][0] + n["rect"][2]
+                            and n["rect"][1] <= y < n["rect"][1] + n["rect"][3]]
+                    self.assertEqual(len(hits), 1)
 
     def test_public_docs_and_demo(self):
         for path in ("/docs/", "/demo/"):
@@ -535,3 +569,221 @@ class ServiceTests(TestCase):
                 if name == "continuous":
                     with patch("kit.views.MAX_LAYOUT_LOOKBACK", 2):
                         self.assertIsNone(self.client.get(path).context["previous_layout"])
+
+    def test_frame_upload_stores_once_refreshes_received_and_is_idempotent(self):
+        body = jpeg(3162, 1922)
+        self.assertEqual(self.upload(self.project.key, body).status_code, 204)
+        stored = Frame.objects.get(project=self.project)
+        self.assertEqual((stored.sha256, stored.width, stored.height, stored.size, bytes(stored.data)),
+                         (digest(body), 3162, 1922, len(body), body))
+        Frame.objects.filter(pk=stored.pk).update(received=timezone.now() - timedelta(days=1))
+        self.assertEqual(self.upload(self.project.key, body).status_code, 204)
+        self.assertEqual(Frame.objects.filter(project=self.project).count(), 1)
+        self.assertGreater(Frame.objects.get(pk=stored.pk).received, timezone.now() - timedelta(minutes=1))
+        # Another app stores its own copy.
+        self.assertEqual(self.upload(self.other_project.key, body).status_code, 204)
+        self.assertEqual(Frame.objects.count(), 2)
+
+    def test_frame_upload_rejects_bad_requests_without_storing(self):
+        body = jpeg()
+        sha = digest(body)
+        cases = {
+            "hash mismatch": (400, dict(sha=digest(body + b"x"))),
+            "not a jpeg": (400, dict(body=b"\x89PNG" + bytes(40), sha=digest(b"\x89PNG" + bytes(40)))),
+            "short path": (400, dict(sha=sha[:-1])),
+            "uppercase path": (400, dict(sha=sha.upper())),
+            "bad type": (415, dict(content_type="image/png")),
+            "json type": (415, dict(content_type="application/json")),
+            "too large": (413, dict(body=body + bytes(MAX_FRAME_BYTES), sha=sha)),
+            "origin": (403, dict(HTTP_ORIGIN="https://example.org")),
+            "fetch metadata": (403, dict(HTTP_SEC_FETCH_SITE="same-origin")),
+            "unknown key": (401, dict(key="mik_" + "x" * 32)),
+            "malformed key": (401, dict(key="mik_short")),
+            "no key": (401, dict(key=None)),
+        }
+        for name, (status, options) in cases.items():
+            with self.subTest(name=name):
+                options = {"key": self.project.key, "body": body, **options}
+                self.assertEqual(self.upload(options.pop("key"), options.pop("body"), **options).status_code, status)
+                self.assertFalse(Frame.objects.exists())
+        self.assertEqual(self.anonymous.post(f"/v1/frames/{sha}", body, content_type="image/jpeg",
+                                             HTTP_AUTHORIZATION=f"Bearer {self.project.key}").status_code, 405)
+
+    def test_frame_upload_rejects_inactive_owner_and_rotated_key(self):
+        old = self.project.key
+        self.client.force_login(self.owner)
+        self.client.post(self.app + "rotate/")
+        self.assertEqual(self.upload(old, jpeg()).status_code, 401)
+        self.project.refresh_from_db()
+        self.owner.is_active = False
+        self.owner.save()
+        self.assertEqual(self.upload(self.project.key, jpeg()).status_code, 401)
+
+    def test_frame_upload_reads_a_body_larger_than_the_json_body_limit(self):
+        body = jpeg(salt=bytes(MAX_FRAME_BYTES - 200))
+        self.assertGreater(len(body), 131072)
+        self.assertEqual(self.upload(self.project.key, body).status_code, 204)
+
+    def test_frame_limits_budget_storage_and_rate(self):
+        first, second = jpeg(salt=b"a" * 100), jpeg(salt=b"b" * 100)
+        with override_settings(MAX_FRAME_MB=1):
+            self.assertEqual(self.upload(self.project.key, first).status_code, 204)
+            big = jpeg(salt=bytes(1024**2 - len(first) - 10))
+            response = self.upload(self.project.key, big)
+            self.assertEqual((response.status_code, response["Retry-After"]), (429, "3600"))
+            # A duplicate needs no new budget and the budget is per app.
+            self.assertEqual(self.upload(self.project.key, first).status_code, 204)
+            self.assertEqual(self.upload(self.other_project.key, big).status_code, 204)
+        with patch("kit.views.storage_full", return_value=True):
+            response = self.upload(self.project.key, second)
+            self.assertEqual((response.status_code, response["Retry-After"]), (503, "60"))
+        self.assertEqual(self.project.frames.count(), 1)
+        cache.clear()
+        with patch("kit.views.limit", side_effect=lambda scope, *_: scope == "frame"):
+            response = self.upload(self.project.key, second)
+            self.assertEqual((response.status_code, response["Retry-After"]), (429, "60"))
+
+    def test_frame_events_round_trip_through_batch_and_export_hashes_only(self):
+        body = jpeg()
+        row = screenshot(self.recording, body)
+        # The event may arrive before or after its bytes.
+        self.assertEqual(self.ingest(self.project.key, events=[row]).status_code, 204)
+        self.assertEqual(self.upload(self.project.key, body).status_code, 204)
+        self.client.force_login(self.owner)
+        self.assertEqual(self.exported(), [row])
+        download = b"".join(self.client.get(self.app + "export/").streaming_content)
+        self.assertNotIn(b"\xff\xd8", download)
+        bad = {**row, "frame": "z" * 64}
+        self.assertEqual(self.ingest(self.project.key, events=[bad]).status_code, 400)
+
+    def test_frame_image_route_is_owner_only_and_immutable(self):
+        body = jpeg()
+        self.upload(self.project.key, body)
+        path = f"{self.app}frames/{digest(body)}.jpg"
+        self.assertRedirects(self.client.get(path), f"/login/?next={path}", fetch_redirect_response=False)
+        self.client.force_login(self.other_owner)
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.client.force_login(self.owner)
+        response = self.client.get(path)
+        self.assertEqual((response.status_code, response["Content-Type"]), (200, "image/jpeg"))
+        self.assertEqual(response.content, body)
+        self.assertEqual(response["Cache-Control"], "private, max-age=86400, immutable")
+        for missing in (digest(b"other"), "A" * 64, "abc"):
+            with self.subTest(missing=missing):
+                self.assertEqual(self.client.get(f"{self.app}frames/{missing}.jpg").status_code, 404)
+        # Stored for another app: invisible through this app's route.
+        self.upload(self.other_project.key, jpeg(salt=b"o"))
+        self.assertEqual(self.client.get(f"{self.app}frames/{digest(jpeg(salt=b'o'))}.jpg").status_code, 404)
+
+    def test_demo_frame_route_serves_only_valid_names_from_disk(self):
+        with TemporaryDirectory() as folder:
+            (Path(folder) / "demo_frames").mkdir()
+            (Path(folder) / "demo_frames" / "board-1.jpg").write_bytes(jpeg())
+            with patch("kit.views.__file__", str(Path(folder) / "views.py")):
+                response = self.anonymous.get("/demo/frames/board-1.jpg")
+                self.assertEqual((response.status_code, response["Content-Type"]), (200, "image/jpeg"))
+                self.assertEqual(response["Cache-Control"], "public, max-age=86400")
+                self.assertEqual(response.content, jpeg())
+                for name in ("missing", "Board-1", "board_1", "x" * 65, "..", "%2e%2e"):
+                    with self.subTest(name=name):
+                        self.assertEqual(self.anonymous.get(f"/demo/frames/{name}.jpg").status_code, 404)
+        self.assertEqual(self.anonymous.get("/demo/frames/board-1.jpg").status_code, 404)
+
+    def test_deleting_a_recording_keeps_shared_frames_and_removes_orphans(self):
+        shared, orphan, kept = jpeg(salt=b"s"), jpeg(salt=b"o"), jpeg(salt=b"k")
+        other = uuid4()
+        rows = [screenshot(self.recording, shared, sequence=1), screenshot(self.recording, orphan, sequence=2),
+                screenshot(other, shared, sequence=1), screenshot(other, kept, sequence=2)]
+        self.assertEqual(self.ingest(self.project.key, events=rows).status_code, 204)
+        for body in (shared, orphan, kept):
+            self.upload(self.project.key, body)
+        unreferenced = jpeg(salt=b"u")  # bytes whose event never arrived
+        self.upload(self.project.key, unreferenced)
+        self.upload(self.other_project.key, orphan)
+        self.client.force_login(self.owner)
+        self.client.post(self.app + f"sessions/{self.recording}/delete/")
+        self.assertEqual(set(self.project.frames.values_list("sha256", flat=True)),
+                         {digest(shared), digest(kept), digest(unreferenced)})
+        self.assertTrue(self.other_project.frames.filter(sha256=digest(orphan)).exists())
+        self.client.post(self.app + f"sessions/{other}/delete/")
+        self.assertEqual(set(self.project.frames.values_list("sha256", flat=True)), {digest(unreferenced)})
+
+    def test_prune_removes_old_unreferenced_frames_only(self):
+        used, stale, fresh = jpeg(salt=b"u"), jpeg(salt=b"s"), jpeg(salt=b"f")
+        expiring = jpeg(salt=b"e")
+        rows = [screenshot(self.recording, used, sequence=1)]
+        old = uuid4()
+        rows.append(screenshot(old, expiring, sequence=1))
+        self.assertEqual(self.ingest(self.project.key, events=rows).status_code, 204)
+        for body in (used, stale, fresh, expiring):
+            self.upload(self.project.key, body)
+        self.upload(self.other_project.key, stale)
+        Event.objects.filter(recording=old).update(received=timezone.now() - timedelta(days=15))
+        hour = timezone.now() - timedelta(hours=2)
+        Frame.objects.exclude(sha256=digest(fresh)).update(received=hour)
+        call_command("prune", stdout=StringIO())
+        self.assertEqual(set(self.project.frames.values_list("sha256", flat=True)),
+                         {digest(used), digest(fresh)})
+        self.assertEqual(self.other_project.frames.count(), 0)
+
+    def test_recording_page_passes_frames_url_and_previous_frame_on_a_later_page(self):
+        body = jpeg()
+        with patch("kit.views.PAGE", 2):
+            rows = [screenshot(self.recording, body, sequence=1),
+                    interaction(self.recording, sequence=2, elapsedMS=300),
+                    interaction(self.recording, sequence=3, elapsedMS=400),
+                    interaction(self.recording, sequence=4, elapsedMS=500)]
+            self.assertEqual(self.ingest(self.project.key, events=rows).status_code, 204)
+            self.client.force_login(self.owner)
+            first = self.client.get(self.app + f"sessions/{self.recording}/")
+            template = f'data-frames="/apps/{self.project.pk}/frames/{{frame}}.jpg"'
+            self.assertContains(first, template)
+            self.assertIsNone(first.context["previous_frame"])
+            self.assertNotContains(first, 'id="replay-previous-frame"')
+            second = self.client.get(self.app + f"sessions/{self.recording}/?page=2")
+            self.assertEqual(second.context["previous_frame"], rows[0])
+            self.assertContains(second, template)
+            self.assertContains(second, json_script(second.context["previous_frame"], "replay-previous-frame"))
+
+    def test_demo_pages_pass_the_demo_frames_url_and_app_name(self):
+        from .demo import directory
+        from . import views
+        page = self.anonymous.get("/")
+        self.assertContains(page, 'data-frames="/demo/frames/{frame}.jpg"')
+        self.assertContains(page, views.APP_NAME)
+        _, rid, _ = next(iter(directory()))
+        recording = self.anonymous.get(f"/demo/{rid}/")
+        self.assertContains(recording, 'data-frames="/demo/frames/{frame}.jpg"')
+        self.assertEqual(self.anonymous.get("/demo/").status_code, 200)
+
+    def test_delete_all_recordings_needs_the_exact_name_and_owner(self):
+        body = jpeg()
+        other = uuid4()
+        rows = [screenshot(self.recording, body), interaction(other)]
+        self.ingest(self.project.key, events=rows)
+        self.upload(self.project.key, body)
+        self.upload(self.other_project.key, body)
+        path = self.app + "recordings/delete/"
+        self.client.force_login(self.other_owner)
+        self.assertEqual(self.client.post(path, {"confirm": self.project.name}).status_code, 404)
+        self.client.force_login(self.owner)
+        self.assertRedirects(self.client.post(path, {"confirm": "wrong"}), self.app, fetch_redirect_response=False)
+        self.assertEqual((self.project.events.count(), self.project.frames.count()), (2, 1))
+        self.assertEqual(self.client.get(path).status_code, 405)
+        self.assertRedirects(self.client.post(path, {"confirm": self.project.name}), self.app,
+                             fetch_redirect_response=False)
+        self.assertEqual((self.project.events.count(), self.project.frames.count()), (0, 0))
+        self.assertEqual(set(self.project.removals.values_list("recording", flat=True)), {self.recording, other})
+        self.assertEqual(self.other_project.frames.count(), 1)
+        self.assertEqual(self.ingest(self.project.key, events=[{**rows[1], "sequence": 2}]).status_code, 204)
+        self.assertEqual(self.project.events.count(), 0)
+
+    def test_dashboard_counts_exclude_frame_events_and_offer_delete_all(self):
+        rows = [screenshot(self.recording, jpeg()), interaction(self.recording, sequence=2)]
+        self.ingest(self.project.key, events=rows)
+        self.client.force_login(self.owner)
+        page = self.client.get(self.app)
+        self.assertEqual(page.context["total"], "1")
+        self.assertEqual(page.context["rows"][0]["count"], 1)
+        self.assertContains(page, "Delete all recordings")
+        self.assertNotContains(self.client.get("/demo/"), "Delete all recordings")

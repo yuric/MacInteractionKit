@@ -19,5 +19,7 @@ class BrowserHeaders:
             "base-uri 'none'; form-action 'self'; connect-src 'self'"
         )
         response["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response["Cache-Control"] = "private, no-store"
+        # Only the image routes opt in to caching, as their bytes are immutable per hash.
+        if "Cache-Control" not in response:
+            response["Cache-Control"] = "private, no-store"
         return response

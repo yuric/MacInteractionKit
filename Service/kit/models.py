@@ -68,6 +68,35 @@ class Event(models.Model):
         return body
 
 
+class Frame(models.Model):
+    """A JPEG of the app's own window, shared by every `frame` event naming its hash."""
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="frames")
+    sha256 = models.CharField(max_length=64)
+    received = models.DateTimeField(default=timezone.now, db_index=True)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    size = models.PositiveIntegerField()
+    data = models.BinaryField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("project", "sha256"), name="unique_frame")
+        ]
+
+
+def drop_unreferenced_frames(project, shas):
+    """Delete the project's frames among `shas` that no stored `frame` event names."""
+    shas = sorted(set(shas))
+    count = 0
+    for start in range(0, len(shas), 500):
+        chunk = shas[start:start + 500]
+        used = set(project.events.filter(kind="frame", detail__frame__in=chunk)
+                   .values_list("detail__frame", flat=True))
+        count += project.frames.filter(sha256__in=set(chunk) - used).delete()[0]
+    return count
+
+
 class RemovedRecording(models.Model):
     """Remember only the scoped opaque ID to suppress delayed retries after deletion."""
 

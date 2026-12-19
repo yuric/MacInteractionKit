@@ -3,21 +3,24 @@ import Foundation
 struct ConnectedConfiguration: Equatable, Sendable {
     let key: String
     let endpoint: URL
+    let frames: URL
     let visualReplay: Bool
+    let screenshots: Bool
 
     init?(
-        server: URL? = nil, visualReplay: Bool = false,
+        server: URL? = nil, visualReplay: Bool = false, screenshots: Bool = false,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary
     ) {
         let setting = "MACINTERACTIONKIT_TOKEN"
         guard let key = environment[setting] ?? (infoDictionary?[setting] as? String),
               let server = server ?? URL(string: "https://macinteractionkit.ageoflever.com") else { return nil }
-        self.init(key: key, server: server, visualReplay: visualReplay)
+        self.init(key: key, server: server, visualReplay: visualReplay, screenshots: screenshots)
     }
 
-    init?(key: String, server: URL, visualReplay: Bool = false) {
+    init?(key: String, server: URL, visualReplay: Bool = false, screenshots: Bool = false) {
         self.visualReplay = visualReplay
+        self.screenshots = screenshots
         guard key.hasPrefix("mik_"), key.utf8.count == 36, key.utf8.dropFirst(4).allSatisfy({
             (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 95].contains($0)
         }) else { return nil }
@@ -34,8 +37,17 @@ struct ConnectedConfiguration: Equatable, Sendable {
         url.host = host
         url.path = "/v1/batch"
         guard let endpoint = url.url else { return nil }
+        url.path = "/v1/frames/"
+        guard let frames = url.url else { return nil }
         self.key = key
         self.endpoint = endpoint
+        self.frames = frames
+    }
+
+    func frameURL(for sha256: String) -> URL? {
+        guard sha256.utf8.count == 64, sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        return frames.appendingPathComponent(sha256)
     }
 }
 
@@ -130,22 +142,32 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 actor ConnectedTransport {
     private let configuration: ConnectedConfiguration
     private let session: URLSession
+    private let uploads: URLSession
     private var retryAfter: ContinuousClock.Instant?
+    // Frame limits are separate on the collector, so they never hold back event batches.
+    private var frameRetryAfter: ContinuousClock.Instant?
 
     init(configuration: ConnectedConfiguration) {
         self.configuration = configuration
+        session = Self.session(timeout: 10)
+        // A 1 MiB image can take longer than a batch on a slow uplink.
+        uploads = Self.session(timeout: 60)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+        uploads.invalidateAndCancel()
+    }
+
+    private static func session(timeout: TimeInterval) -> URLSession {
         let settings = URLSessionConfiguration.ephemeral
         settings.httpCookieStorage = nil
         settings.httpShouldSetCookies = false
         settings.urlCache = nil
         settings.urlCredentialStorage = nil
         settings.requestCachePolicy = .reloadIgnoringLocalCacheData
-        settings.timeoutIntervalForResource = 10
-        session = URLSession(configuration: settings, delegate: RejectRedirects(), delegateQueue: nil)
-    }
-
-    deinit {
-        session.invalidateAndCancel()
+        settings.timeoutIntervalForResource = timeout
+        return URLSession(configuration: settings, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
     func post(_ body: Data) async throws -> HostedBatchSender.Response {
@@ -168,6 +190,31 @@ actor ConnectedTransport {
             retryAfter = ContinuousClock.now + delay
         }
         return Self.result(for: http.statusCode)
+    }
+
+    /// Waits for both the batch and the frame Retry-After deadlines. Throws on transport errors.
+    func put(_ frame: InteractionFrame) async throws -> DeliveryResult {
+        guard let url = configuration.frameURL(for: frame.sha256) else { return .discard }
+        if let deadline = [retryAfter, frameRetryAfter].compactMap({ $0 }).max() {
+            try await ContinuousClock().sleep(until: deadline)
+        }
+        try Task.checkCancellation()
+        var request = InteractionBatch.frameRequest(for: frame, at: url)
+        request.setValue("Bearer " + configuration.key, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await uploads.data(for: request)
+        guard let http = response as? HTTPURLResponse else { return .retry }
+        if let delay = Self.retryDelay(status: http.statusCode, seconds: http.value(forHTTPHeaderField: "Retry-After")) {
+            frameRetryAfter = ContinuousClock.now + delay
+        }
+        return Self.frameResult(for: http.statusCode)
+    }
+
+    static func frameResult(for status: Int) -> DeliveryResult {
+        switch status {
+        case 204: .accepted
+        case 408, 429, 500...599: .retry
+        default: .discard
+        }
     }
 
     // The service uses delta-seconds for backpressure. Keep a bounded, cancellable

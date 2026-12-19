@@ -19,6 +19,7 @@ private final class ConnectedModel {
     var enabled = false
     var movement = true
     var visualReplay = false
+    var screenshots = false
     var paused = false
     var defaultSection = false
     var section = Section.board
@@ -50,7 +51,8 @@ private struct ConnectedExample: View {
             ConnectedControls(model: model)
                 .macInteractionKit(model.key, section: model.section, enabled: model.enabled,
                                    movement: model.movement, paused: model.paused,
-                                   visualReplay: model.visualReplay, server: model.server)
+                                   visualReplay: model.visualReplay, screenshots: model.screenshots,
+                                   server: model.server)
         }
     }
 }
@@ -196,6 +198,7 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     model.defaultSection = false
     model.key = "mik_" + String(repeating: "f", count: 32)
     model.visualReplay = true
+    model.screenshots = true
     model.movement = false
     let visualView = NSHostingView(rootView: ConnectedExample(model: model))
     w.contentView = visualView
@@ -203,6 +206,7 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     visualView.layoutSubtreeIfNeeded()
     settle()
     send()
+    try await awaitReceipt("swiftui-visual-frame")
     model.paused = true
     settle()
     try await awaitReceipt("swiftui-visual")
@@ -215,18 +219,56 @@ func checkConnectedCapture(firstPort: UInt16, secondPort: UInt16, receiptDirecto
     root.addSubview(action)
     w.contentView = root
     let native = MacInteractionWindow(w, projectKey: "mik_" + String(repeating: "g", count: 32),
-                                      enabled: false, visualReplay: true, server: model.server)!
+                                      enabled: false, visualReplay: true, screenshots: true, server: model.server)!
     native.identify(action, as: "native.save")
     send()
     native.update(section: "editor", enabled: true)
     settle()
     send()
+    try await awaitReceipt("appkit-visual-frame")
     native.outcome("save.done")
     native.update(enabled: true, paused: true)
     try await awaitReceipt("appkit-visual")
     send()
     native.stop()
     precondition(w.acceptsMouseMovedEvents == originalMovement)
+
+    // A custom transport: a raw recorder with the app's own queue, client and key.
+    let customKey = "Bearer mik_" + String(repeating: "h", count: 32)
+    let server = model.server
+    let client = URLSession(configuration: .ephemeral)
+    let sender = HostedBatchSender { body in
+        var request = URLRequest(url: server.appending(path: "v1/batch"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(customKey, forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        let (_, response) = try await client.data(for: request)
+        return (response as? HTTPURLResponse)?.statusCode == 204 ? .accepted : .discard
+    }
+    let queue = InteractionDelivery { await sender.send($0) }
+    let custom = InteractionRecorder(app: "leverage", captureArea: .windowContent, checkpointInterval: .seconds(5),
+                                     visualReplay: true, screenshots: true) { event in queue.enqueue(event) }
+    let images = InteractionFrameDelivery { frame in
+        guard var request = try? InteractionBatch.frameRequest(for: frame, server: server) else { return .discard }
+        request.setValue(customKey, forHTTPHeaderField: "Authorization")
+        let status = ((try? await client.data(for: request))?.1 as? HTTPURLResponse)?.statusCode
+        return status == 204 ? .accepted : .retry
+    }
+    custom.frames = { images.enqueue($0) }
+    let customView = NSHostingView(rootView: ConnectedControls(model: model)
+        .recordInteractions(custom, section: Section.board, enabled: true))
+    w.contentView = customView
+    customView.frame = rect
+    settle()
+    send()
+    try await awaitReceipt("custom-frame")
+    custom.finish()
+    queue.flush()
+    try await awaitReceipt("custom-batch")
+    images.cancel()
+    w.contentView = nil
+    client.finishTasksAndInvalidate()
     // Keep the detached hosting view alive past the queued pointer event's deadline.
     try await ContinuousClock().sleep(until: waitForStaleDelivery)
     withExtendedLifetime(view) {}

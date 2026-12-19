@@ -12,6 +12,16 @@ public final class InteractionRecorder {
     }
 
     let visualReplay: Bool
+    let screenshots: Bool
+    /// Receives each screenshot after its `frame` event reached the receive callback.
+    /// Upload it with `InteractionBatch.frameRequest(for:server:)` and the app's own
+    /// authorization. Nothing is rendered unless screenshots are enabled and this is set.
+    public var frames: (@MainActor (InteractionFrame) -> Void)?
+    // A test runner cannot become the active app.
+    var isFocused: @MainActor (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }
+    private var pacing = FramePacing()
+    private var frameTask: Task<Void, Never>?
+    private var lastFrame: String?
     private var lastLayout: VisualLayout?
     private var visualTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -41,10 +51,12 @@ public final class InteractionRecorder {
 
     /// Pass a positive interval to send incremental timing at that cadence and on blur.
     /// Use HostedBatchSender to encode these deltas as sectionTime for the hosted service.
+    /// With `screenshots`, also set `frames` to receive JPEGs of the recorded surface.
     public init(app: StaticString, captureArea: CaptureArea = .view, checkpointInterval: Duration? = nil,
-                visualReplay: Bool = false,
+                visualReplay: Bool = false, screenshots: Bool = false,
                 receive: @escaping @MainActor (Interaction) -> Void) {
         self.visualReplay = visualReplay
+        self.screenshots = screenshots
         self.captureArea = captureArea
         self.app = app.description
         self.build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
@@ -52,8 +64,10 @@ public final class InteractionRecorder {
         self.checkpointInterval = checkpointInterval.flatMap { $0 > .zero ? $0 : nil }
     }
 
-    init(visualReplay: Bool = false, captureArea: CaptureArea = .view, receive: @escaping @MainActor (Interaction) -> Void) {
+    init(visualReplay: Bool = false, captureArea: CaptureArea = .view, screenshots: Bool = false,
+         receive: @escaping @MainActor (Interaction) -> Void) {
         self.visualReplay = visualReplay
+        self.screenshots = screenshots
         app = Bundle.main.bundleIdentifier.flatMap { ProductName.checked($0, maxLength: 160) } ?? "app"
         build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
             .flatMap { ProductName.checked($0, maxLength: 160) } ?? "dev"
@@ -66,6 +80,7 @@ public final class InteractionRecorder {
         checkpointTask?.cancel()
         visualTask?.cancel()
         refreshTask?.cancel()
+        frameTask?.cancel()
     }
 
     private var now: TimeInterval {
@@ -134,6 +149,7 @@ public final class InteractionRecorder {
             updateFocus()
             currentControls = view.controls
             send(.sectionEntered, catalog: sequence == 0 ? view.catalog : nil, controls: currentControls)
+            requestFrame(after: .milliseconds(400))
         } else if currentControls != view.controls {
             currentControls = view.controls
             send(.controlsChanged, controls: currentControls)
@@ -189,6 +205,10 @@ public final class InteractionRecorder {
         visualTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        frameTask?.cancel()
+        frameTask = nil
+        pacing = FramePacing()
+        lastFrame = nil
         lastLayout = nil
         section = nil
         currentControls = []
@@ -290,6 +310,45 @@ public final class InteractionRecorder {
         let marker = lastLayout?.control(at: point).flatMap { currentControls.contains($0) ? $0 : nil }
         send(.pointerDown, role: target?.role, control: id ?? marker, point: point, size: bounds.size,
              button: e.buttonNumber)
+        // Show the result of the click, not the state it was made on.
+        requestFrame(after: .milliseconds(350))
+    }
+
+    private func requestFrame(after delay: Duration) {
+        guard screenshots, frames != nil, !cancelled, section != nil else { return }
+        pacing.request(ContinuousClock.now + delay)
+        guard frameTask == nil else { return }
+        frameTask = Task { [weak self] in
+            while !Task.isCancelled, let due = self?.pacing.next {
+                if ContinuousClock.now >= due {
+                    self?.captureFrame()
+                    continue
+                }
+                do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            self?.frameTask = nil
+        }
+    }
+
+    private func captureFrame() {
+        guard screenshots, frames != nil, !cancelled, let host, let section, let w = observed, host.window === w,
+              isFocused(w), w.isVisible, !w.isMiniaturized, w.alphaValue > 0, w.attachedSheet == nil,
+              w.sheetParent == nil, !host.isHiddenOrHasHiddenAncestor,
+              let surface = captureArea == .windowContent ? w.contentView : host else {
+            pacing.fired(rendered: nil, emitted: false)
+            return
+        }
+        let shot = Screenshot(surface: surface, in: w)
+        // Drawing can run a view update that moves, pauses or withdraws the recorder.
+        let current = self.host === host && self.section == section && !cancelled && w.attachedSheet == nil
+        let fresh = current && shot != nil && shot?.sha256 != lastFrame
+        pacing.fired(rendered: ContinuousClock.now, emitted: fresh)
+        guard fresh, let shot else { return }
+        lastFrame = shot.sha256
+        guard let event = send(.frame, size: shot.viewport, frame: shot.sha256, pixels: shot.pixels),
+              !cancelled, self.host === host else { return }
+        frames?(InteractionFrame(sha256: shot.sha256, jpeg: shot.jpeg, pixels: shot.pixels, event: event))
     }
 
     // Match interactive roles only. Never query titles, values, labels or text.
@@ -312,17 +371,21 @@ public final class InteractionRecorder {
         return nil
     }
 
+    @discardableResult
     private func send(_ kind: Interaction.Kind, catalog: [String]? = nil, controls: [String]? = nil,
                       role: String? = nil, control: String? = nil,
                       point: CGPoint? = nil, size: CGSize? = nil, button: Int? = nil,
                       duration: (key: Int, active: Int)? = nil, checkpoint: Bool = false,
-                      nodes: [Interaction.LayoutNode]? = nil) {
-        guard let section else { return }
+                      nodes: [Interaction.LayoutNode]? = nil, frame: String? = nil, pixels: [Int]? = nil) -> Interaction? {
+        guard let section else { return nil }
         sequence += 1
-        emit(Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
-                         elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
-                         catalog: catalog, controls: controls, role: role, control: control, point: point, viewport: size, button: button,
-                         keyWindowMS: duration?.key, activeMS: duration?.active, nodes: nodes, isTimingCheckpoint: checkpoint))
+        let event = Interaction(schema: 1, app: app, build: build, recording: recording, sequence: sequence,
+                                elapsedMS: Int((now - start) * 1000), section: section, kind: kind,
+                                catalog: catalog, controls: controls, role: role, control: control, point: point,
+                                viewport: size, button: button, keyWindowMS: duration?.key, activeMS: duration?.active,
+                                nodes: nodes, frame: frame, pixels: pixels, isTimingCheckpoint: checkpoint)
+        emit(event)
+        return event
     }
 }
 

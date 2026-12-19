@@ -53,7 +53,7 @@ def milliseconds(field):
 
 
 def summary(events, days):
-    stats = events.aggregate(sessions=Count("recording", distinct=True), total=Count("id"),
+    stats = events.aggregate(sessions=Count("recording", distinct=True), total=Count("id", filter=~Q(kind="frame")),
                              clicks=Count("id", filter=Q(kind="pointerDown")),
                              active=milliseconds("active"), focused=milliseconds("focused"))
     daily = (events.annotate(day=TruncDate("received")).values("day")
@@ -74,7 +74,7 @@ def summary(events, days):
 def recordings(events):
     return (events.values("recording").annotate(
         first_seen=Min("received"), latest=Max("received"), build_id=Max("build"),
-        clicks=Count("id", filter=Q(kind="pointerDown")), count=Count("id"),
+        clicks=Count("id", filter=Q(kind="pointerDown")), count=Count("id", filter=~Q(kind="frame")),
         length=Max("elapsed"), active_time=milliseconds("active"))
         .order_by("-latest", "recording"))
 

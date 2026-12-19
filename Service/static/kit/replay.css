@@ -181,6 +181,48 @@
 
 .mik-replay .mik-replay__surface { position: absolute; inset: 0; isolation: isolate; }
 
+.mik-replay .mik-replay__frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  user-select: none;
+  pointer-events: none;
+}
+.mik-replay .mik-replay__frame[hidden] { display: none; }
+
+/* A real screenshot is the picture. Outlines become faint guides and the click stays readable. */
+.mik-replay .mik-replay__viewport.has-frame {
+  border-radius: 2px;
+  outline-color: #8f94bd;
+  background: #0d0e18;
+  box-shadow: 0 12px 36px #030412a1;
+}
+.mik-replay .has-frame .mik-replay__box:not(.is-target) {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px #ffffff2e;
+}
+.mik-replay .has-frame .mik-replay__box:not(.is-target)::before,
+.mik-replay .has-frame .mik-replay__box:not(.is-target)::after { display: none; }
+.mik-replay .has-frame .mik-replay__box:not(.is-target) .mik-replay__box-label { display: none; }
+.mik-replay .has-frame .mik-replay__box.is-target {
+  background: #75e8c02e;
+  box-shadow: inset 0 0 0 2px var(--mik-mint), 0 0 0 1px #05100e99, 0 0 18px #75e8c07a;
+}
+.mik-replay .has-frame .mik-replay__ring {
+  border-color: #75e8c0;
+  background: #75e8c030;
+  box-shadow: 0 0 0 2px #04100ecc, 0 0 0 4px #ffffffb3, 0 0 14px #000a;
+}
+.mik-replay .has-frame .mik-replay__pointer {
+  filter: drop-shadow(0 0 1.5px #fffffff2) drop-shadow(1px 2px 3px #000000d9);
+}
+.mik-replay .has-frame .mik-replay__callout {
+  box-shadow: 0 0 0 2px #04100ecc, 0 0 0 3px #ffffff99, 0 4px 14px #000a;
+}
+
 .mik-replay .mik-replay__box {
   position: absolute;
   display: flex;
@@ -761,6 +803,7 @@
 }
 .mik-replay [data-tone="control"] .mik-replay__event-signal { background: #a8c5ff; }
 .mik-replay [data-tone="outcome"] .mik-replay__event-signal { background: var(--mik-amber); }
+.mik-replay [data-tone="frame"] .mik-replay__event-signal { background: #f0a5d8; }
 
 .mik-replay .mik-replay__event-body { min-width: 0; }
 .mik-replay .mik-replay__event-name,

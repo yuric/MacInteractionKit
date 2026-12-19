@@ -97,8 +97,9 @@ DATA_UPLOAD_MAX_NUMBER_FILES = 0
 RETENTION_DAYS = int(os.getenv("MIK_RETENTION_DAYS", "14"))
 MAX_EVENTS = int(os.getenv("MIK_MAX_EVENTS", "500000"))
 MAX_APPS = int(os.getenv("MIK_MAX_APPS", "10"))
+MAX_FRAME_MB = int(os.getenv("MIK_MAX_FRAME_MB", "512"))
 MIN_FREE_MB = int(os.getenv("MIK_MIN_FREE_MB", "256"))
 MAX_DB_MB = int(os.getenv("MIK_MAX_DB_MB", "4096"))
-if min(MIN_FREE_MB, MAX_DB_MB, RETENTION_DAYS, MAX_EVENTS, MAX_APPS) <= 0 or RETENTION_DAYS > 3650:
+if min(MIN_FREE_MB, MAX_DB_MB, RETENTION_DAYS, MAX_EVENTS, MAX_APPS, MAX_FRAME_MB) <= 0 or RETENTION_DAYS > 3650:
     raise ValueError("Use positive service limits and at most 3650 days of retention.")
 SIGNUP_OPEN = os.getenv("MIK_SIGNUP", "open") == "open"

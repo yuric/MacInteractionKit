@@ -1,8 +1,10 @@
+import hashlib
 import json
 from pathlib import Path
 import unittest
 
-from .validation import BatchTooLarge, InvalidBatch, MAX_BYTES, MAX_EVENTS, MAX_LAYOUT_NODES, parse_batch
+from .validation import (BatchTooLarge, FrameTooLarge, InvalidBatch, InvalidFrame, MAX_BYTES, MAX_EVENTS,
+                         MAX_FRAME_BYTES, MAX_LAYOUT_NODES, parse_batch, parse_frame)
 
 
 RECORDING = "3356473A-A765-42DE-8294-71BA433C2A5B"
@@ -218,3 +220,89 @@ class ParseBatchTests(unittest.TestCase):
                        {"activeMS": 4.0}, {"activeMS": MAX_SAFE_INTEGER + 1}):
             with self.subTest(fields=fields), self.assertRaises(InvalidBatch):
                 parse_batch(batch({**event, **fields}))
+
+
+def jpeg(width=64, height=48, marker=0xC0, pad=0):
+    """A minimal JPEG: SOI, an optional APP0 segment, one SOF segment and EOI."""
+    app0 = b"\xff\xe0" + (2 + pad).to_bytes(2, "big") + bytes(pad)
+    sof = (bytes([0xFF, marker]) + (17).to_bytes(2, "big") + b"\x08" + height.to_bytes(2, "big")
+           + width.to_bytes(2, "big") + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    return b"\xff\xd8" + app0 + sof + b"\xff\xd9"
+
+
+def digest(body):
+    return hashlib.sha256(body).hexdigest()
+
+
+def frame_event(**fields):
+    event = interaction(**{"kind": "frame", "viewport": [32, 24], "pixels": [64, 48], "frame": "ab" * 32,
+                           **fields})
+    del event["control"]
+    return event
+
+
+class FrameEventTests(unittest.TestCase):
+    def test_accepts_a_frame_event_and_only_that_shape(self):
+        event = frame_event()
+        self.assertEqual(parse_batch(batch(event)), [{**event, "recording": RECORDING.lower()}])
+        edge = frame_event(viewport=[1, 100000], pixels=[1, 8192])
+        self.assertEqual(len(parse_batch(batch(edge))), 1)
+
+    def test_rejects_missing_extra_and_malformed_frame_fields(self):
+        invalid = [
+            {k: v for k, v in frame_event().items() if k != name} for name in ("viewport", "pixels", "frame")
+        ] + [
+            frame_event(extra=1), frame_event(viewport=[32.5, 24]), frame_event(viewport=[0, 24]),
+            frame_event(viewport=[100001, 24]), frame_event(viewport=[32]), frame_event(pixels=[0, 48]),
+            frame_event(pixels=[8193, 48]), frame_event(pixels=[64.0, 48]), frame_event(pixels=[True, 48]),
+            frame_event(frame="AB" * 32), frame_event(frame="ab" * 31), frame_event(frame="ab" * 33),
+            frame_event(frame=12), frame_event(frame="../" + "a" * 61),
+        ]
+        for event in invalid:
+            with self.subTest(event=event), self.assertRaises(InvalidBatch):
+                parse_batch(batch(event))
+
+
+class ParseFrameTests(unittest.TestCase):
+    def test_returns_dimensions_for_baseline_extended_and_progressive_jpegs(self):
+        for marker in (0xC0, 0xC1, 0xC2):
+            body = jpeg(3162, 1922, marker=marker, pad=10)
+            self.assertEqual(parse_frame(digest(body), body), (3162, 1922))
+        body = jpeg(8192, 1)
+        self.assertEqual(parse_frame(digest(body), body), (8192, 1))
+
+    def test_rejects_hash_mismatch_and_malformed_paths(self):
+        body = jpeg()
+        for sha in (digest(body + b"\0"), digest(body).upper(), digest(body)[:-1], "../" + digest(body)[3:]):
+            with self.subTest(sha=sha), self.assertRaises(InvalidFrame):
+                parse_frame(sha, body)
+
+    def test_rejects_non_jpeg_and_unusable_headers(self):
+        cases = {
+            "png": b"\x89PNG\r\n\x1a\n" + bytes(40),
+            "empty": b"",
+            "soi only": b"\xff\xd8\xff",
+            "no frame header": b"\xff\xd8\xff\xda\x00\x02\xff\xd9",
+            "lossless": jpeg(marker=0xC3),
+            "arithmetic": jpeg(marker=0xC9),
+            "zero width": jpeg(width=0),
+            "zero height": jpeg(height=0),
+            "too wide": jpeg(width=8193),
+            "too tall": jpeg(height=8193),
+            "truncated header": jpeg()[:9],
+            "segment past end": b"\xff\xd8\xff\xe0\xff\xff\x00\x00",
+            "bad marker": b"\xff\xd8\xff\xe0\x00\x02\x00\x00\x00\x00",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name), self.assertRaises(InvalidFrame):
+                parse_frame(digest(body), body)
+
+    def test_enforces_the_byte_limit_before_anything_else(self):
+        base = jpeg()
+        exact = base[:-2] + bytes(MAX_FRAME_BYTES - len(base)) + base[-2:]
+        self.assertEqual(len(exact), MAX_FRAME_BYTES)
+        self.assertEqual(parse_frame(digest(exact), exact), (64, 48))
+        over = exact + b"\0"
+        with self.assertRaises(FrameTooLarge):
+            parse_frame("0" * 64, over)
+        self.assertTrue(issubclass(FrameTooLarge, InvalidFrame))

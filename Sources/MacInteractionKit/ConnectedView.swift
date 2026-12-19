@@ -21,13 +21,15 @@ public extension View {
     /// Mount once at the root of an eligible window. Supply the project's public
     /// ingestion key and the host app's recording consent. Use a static enum for
     /// sections, and pass paused while a temporary sensitive surface is shown.
+    /// `screenshots` uploads a JPEG of this view after clicks and section changes.
     @MainActor
     func macInteractionKit<Section: RawRepresentable & CaseIterable>(
         _ projectKey: String, section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
-        server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
+        screenshots: Bool = false, server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
     ) -> some View where Section.RawValue == String {
         modifier(ConnectedModifier(
-            configuration: enabled ? ConnectedConfiguration(key: projectKey, server: server, visualReplay: visualReplay) : nil,
+            configuration: enabled ? ConnectedConfiguration(key: projectKey, server: server, visualReplay: visualReplay,
+                                                            screenshots: screenshots) : nil,
             section: section, enabled: enabled, movement: movement, paused: paused
         ))
     }
@@ -36,20 +38,22 @@ public extension View {
     @MainActor
     func macInteractionKit(
         _ projectKey: String, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
-        server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
+        screenshots: Bool = false, server: URL = URL(string: "https://macinteractionkit.ageoflever.com")!
     ) -> some View {
-        macInteractionKit(projectKey, section: DefaultSection.app, enabled: enabled,
-                          movement: movement, paused: paused, visualReplay: visualReplay, server: server)
+        macInteractionKit(projectKey, section: DefaultSection.app, enabled: enabled, movement: movement,
+                          paused: paused, visualReplay: visualReplay, screenshots: screenshots, server: server)
     }
 
     /// Uses `MACINTERACTIONKIT_TOKEN` from the launch environment or the host app's
     /// Info.plist. Capture requires consent and a valid token.
     @MainActor
     func macInteractionKit<Section: RawRepresentable & CaseIterable>(
-        section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false, server: URL? = nil
+        section: Section, enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
+        screenshots: Bool = false, server: URL? = nil
     ) -> some View where Section.RawValue == String {
         modifier(ConnectedModifier(
-            configuration: enabled ? ConnectedConfiguration(server: server, visualReplay: visualReplay) : nil,
+            configuration: enabled ? ConnectedConfiguration(server: server, visualReplay: visualReplay,
+                                                            screenshots: screenshots) : nil,
             section: section, enabled: enabled, movement: movement, paused: paused
         ))
     }
@@ -57,10 +61,11 @@ public extension View {
     /// Uses the configured token and a single fixed section.
     @MainActor
     func macInteractionKit(
-        enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false, server: URL? = nil
+        enabled: Bool, movement: Bool = false, paused: Bool = false, visualReplay: Bool = false,
+        screenshots: Bool = false, server: URL? = nil
     ) -> some View {
-        macInteractionKit(section: DefaultSection.app, enabled: enabled,
-                          movement: movement, paused: paused, visualReplay: visualReplay, server: server)
+        macInteractionKit(section: DefaultSection.app, enabled: enabled, movement: movement,
+                          paused: paused, visualReplay: visualReplay, screenshots: screenshots, server: server)
     }
 }
 
@@ -104,6 +109,7 @@ final class ConnectedScope {
         let configuration: ConnectedConfiguration
         let recorder: InteractionRecorder
         let delivery: InteractionDelivery
+        let uploader: InteractionFrameDelivery?
 
         init(configuration: ConnectedConfiguration, captureArea: InteractionRecorder.CaptureArea) {
             self.configuration = configuration
@@ -111,18 +117,28 @@ final class ConnectedScope {
             let sender = HostedBatchSender { try await transport.post($0) }
             let delivery = InteractionDelivery(retryPolicy: .untilCancelled) { await sender.send($0) }
             self.delivery = delivery
-            recorder = InteractionRecorder(visualReplay: configuration.visualReplay, captureArea: captureArea) { [weak delivery] event in
+            let recorder = InteractionRecorder(visualReplay: configuration.visualReplay, captureArea: captureArea,
+                                               screenshots: configuration.screenshots) { [weak delivery] event in
                 delivery?.enqueue(event)
                 // Connected timing checkpoints share the internal section-exit event shape.
                 if event.kind == .sectionEntered || event.kind == .sectionLeft {
                     delivery?.flush()
                 }
             }
+            if configuration.screenshots {
+                let uploader = InteractionFrameDelivery { (try? await transport.put($0)) ?? .retry }
+                recorder.frames = { [weak uploader] in uploader?.enqueue($0) }
+                self.uploader = uploader
+            } else {
+                uploader = nil
+            }
+            self.recorder = recorder
         }
 
         func cancel() {
             recorder.cancel()
             delivery.cancel()
+            uploader?.cancel()
         }
     }
 

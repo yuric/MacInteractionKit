@@ -12,6 +12,7 @@ services:
       MIK_MAX_EVENTS: "${MIK_MAX_EVENTS:-500000}"
       MIK_MIN_FREE_MB: "${MIK_MIN_FREE_MB:-256}"
       MIK_MAX_DB_MB: "${MIK_MAX_DB_MB:-4096}"
+      MIK_MAX_FRAME_MB: "${MIK_MAX_FRAME_MB:-512}"
       MIK_MAX_APPS: "${MIK_MAX_APPS:-10}"
       MIK_SIGNUP: "${MIK_SIGNUP:-open}"
     volumes:

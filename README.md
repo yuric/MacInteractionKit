@@ -1,6 +1,6 @@
 # MacInteractionKit
 
-See where people click and how long they spend in each part of your macOS app. Reconstruct the controls under each click and follow tab changes without saving screenshots or video. MacInteractionKit adds opt-in interaction analytics with one SwiftUI modifier. Use the hosted dashboard or run the same MIT-licensed service yourself.
+See where people click and how long they spend in each part of your macOS app. Reconstruct the controls under each click and follow tab changes. Optionally add screenshots of your app's own window, taken only when something changes: after a click or a section change. There is never video, never another app's window, and no Screen Recording permission. MacInteractionKit adds opt-in interaction analytics with one SwiftUI modifier. Use the hosted dashboard or run the same MIT-licensed service yourself.
 
 [Website](https://macinteractionkit.ageoflever.com/) · [Create an account](https://macinteractionkit.ageoflever.com/signup/) · [Live demo with synthetic data](https://macinteractionkit.ageoflever.com/demo/) · [Integration guide](https://macinteractionkit.ageoflever.com/docs/)
 
@@ -36,7 +36,7 @@ Replace `mik_...` with the app’s write-only ingestion key. Run the app, opt in
 
 ```swift
 // Package dependencies
-.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.5.0")
+.package(url: "https://github.com/yuric/MacInteractionKit.git", from: "1.6.0")
 
 // App target dependencies
 .product(name: "MacInteractionKit", package: "MacInteractionKit")
@@ -103,9 +103,10 @@ To update the SDK in Xcode, choose **File → Packages → Update to Latest Pack
 | Mouse presses | App-local press coordinates and a best-effort accessibility role. Use `.interactionID("task.start")` for a stable control name. |
 | Pointer paths | Off by default. Enable with `movement: true` on approved surfaces to sample app-local moves and drags at up to 10 Hz. |
 | Visual layout | Off by default. SDK 1.5.0 can send a bounded snapshot of generic control roles and whole-point rectangles in the app window. It sends snapshots on layout changes, not pixels or video. |
+| Screenshots | Off by default. SDK 1.6.0 can send a JPEG of the recorded view in the app's own window shortly after a click or a section change, only when the picture changed. The SDK draws the view itself, so other windows, other apps and the desktop never appear and no Screen Recording permission is needed. A screenshot shows whatever text and data that view displays, so pause sensitive views. |
 | Outcomes | Report a result your app knows happened, such as a successful save. |
 
-The recorder observes its attached geometrical scope in an app-owned window and does not collect typed keys, accessibility labels or values, screen pixels, or input from other apps. For SwiftUI, unrelated overlays wholly inside the hosting view’s area may contribute control rectangles. Approve the entire scope. Connected sessions send incremental timing every 30 seconds while focused, on focus loss and when leaving a section. A closing window or terminated process can lose unsent events. Use static route and control IDs, and keep user content out of them. Use `paused: true` while a sensitive view is visible. Pass `enabled: false` when consent is withdrawn to stop recording and discard unsent events.
+The recorder observes its attached geometrical scope in an app-owned window and does not collect typed keys, accessibility labels or values, or input from other apps. Without `screenshots: true` it sends no pixels. For SwiftUI, unrelated overlays wholly inside the hosting view’s area may contribute control rectangles. Approve the entire scope. Connected sessions send incremental timing every 30 seconds while focused, on focus loss and when leaving a section. A closing window or terminated process can lose unsent events. Use static route and control IDs, and keep user content out of them. Use `paused: true` while a sensitive view is visible. Pass `enabled: false` when consent is withdrawn to stop recording and discard unsent events.
 
 ### Optional visual playback (SDK 1.5.0)
 
@@ -130,6 +131,38 @@ recorder?.update(section: "library", enabled: sharing, paused: sensitive)
 ```
 
 The recorder covers the window content area. Approve that entire area, including overlays within it. See [MacInteractionWindow.swift](Sources/MacInteractionKit/MacInteractionWindow.swift) for the API.
+
+### Optional screenshots (SDK 1.6.0)
+
+Screenshots replace the outlines in replay with what the window actually looked like. About 350 ms after each click and 400 ms after each section change, the SDK renders the recorded view in-process and sends it as a JPEG: at most 2880 × 1800 pixels and 1 MiB, one per 300 ms and 400 per recording, skipping a picture identical to the previous one. It never records video, never captures other windows or apps, and never uses ScreenCaptureKit or Screen Recording permission. Each picture becomes a `frame` event, such as `{"kind":"frame","viewport":[1581,961],"pixels":[3162,1922],"frame":"<sha256>"}`, sent with the other events, and the JPEG is uploaded separately to `PUT /v1/frames/<sha256>`. Either may arrive first. Keep sensitive views paused and explain the capture to users.
+
+Upgrade the collector before enabling screenshots; older collectors reject frame events. Then opt in next to `visualReplay`, which keeps the outline view as a fallback when an image is missing:
+
+```swift
+.macInteractionKit(section: section, enabled: sharing, paused: sensitive,
+                   visualReplay: true, screenshots: true)
+```
+
+For AppKit, pass `screenshots: true` to `MacInteractionWindow(window, projectKey: "mik_...", enabled: sharing, visualReplay: true, screenshots: true)`. The connected integration keeps at most eight images waiting, drops the oldest first, honors `Retry-After` and discards waiting images when consent is withdrawn.
+
+With your own transport, enable screenshots on the recorder and hand each image from its `frames` handler to an `InteractionFrameDelivery`. It uploads one image at a time beside the event queue, keeps at most eight waiting, drops the oldest first and retries a `.retry` result five times. The `frame` event still reaches your receive callback like any other event. Without a handler, nothing is rendered.
+
+```swift
+let recorder = InteractionRecorder(app: "myApp", captureArea: .windowContent, checkpointInterval: .seconds(5),
+                                   visualReplay: true, screenshots: true) { event in queue.enqueue(event) }
+let images = InteractionFrameDelivery { frame in
+    guard var request = try? InteractionBatch.frameRequest(for: frame, server: collector) else { return .discard }
+    request.setValue("Bearer mik_...", forHTTPHeaderField: "Authorization")
+    guard let (_, response) = try? await session.data(for: request),
+          let status = (response as? HTTPURLResponse)?.statusCode else { return .retry }
+    // 204 is stored. Retry 408, 429 and 5xx, after Retry-After when present. Drop other statuses.
+    return status == 204 ? .accepted : [408, 429].contains(status) || status >= 500 ? .retry : .discard
+}
+recorder.frames = { images.enqueue($0) }
+// When consent is withdrawn: recorder.cancel(); queue.cancel(); images.cancel()
+```
+
+`frameRequest(for:server:)` takes the collector origin and builds a `PUT` with `Content-Type: image/jpeg` and no credentials. Screenshots use far more storage and bandwidth than events. Self-hosted collectors cap stored image bytes per app with `MIK_MAX_FRAME_MB`. Exports list `frame` events with their hashes, not the images, so the offline viewer shows outlines.
 
 The dashboard lists exact active and focused milliseconds for each section. Focused time includes idle time in the frontmost key window. Active time stops accruing after a minute without eligible pointer activity. The next click or other eligible activity restarts it.
 

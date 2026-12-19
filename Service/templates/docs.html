@@ -33,6 +33,9 @@
 // After the export succeeds
 outcome("export.saved")</pre></div>
 <p>Use static identifiers with at most 64 letters, numbers, dots, underscores or hyphens. Keep account names, document titles and other user content out of identifiers. The app can declare up to 512 sections and 512 controls per inventory.</p>
+<h3>Optional screenshots with SDK 1.6.0</h3>
+<p>Upgrade the collector to 1.6.0 before enabling screenshots because older collectors reject <code>frame</code> events. Outlines remain the default. Add <code>screenshots: true</code> next to <code>visualReplay: true</code> to opt in, for example <code>.macInteractionKit(enabled: sharing, visualReplay: true, screenshots: true)</code>.</p>
+<p>The SDK renders only the app’s own window, a fraction of a second after a click or a section change, and uploads each image as a JPEG of at most 1 MiB. Replay shows it behind the pointer and click markers, and falls back to outlines when an image is missing. It is not video, never includes other apps, and needs no macOS Screen Recording permission. The window can still show personal content, so keep sensitive views paused, disclose the capture and get appropriate permission. Images count toward a per-app storage limit on this instance. They are deleted with the recording and by scheduled cleanup, and exports contain only their hashes.</p>
 <h2 id="self-host">Run the service yourself</h2>
 <p>Install Docker with the current Compose plugin. Clone the MIT-licensed project or <a href="https://github.com/yuric/MacInteractionKit/archive/refs/heads/main.zip">download the ZIP</a> and run the last command from the extracted directory.</p>
 <div class="source"><button class="text" data-copy="docker">Copy</button>
