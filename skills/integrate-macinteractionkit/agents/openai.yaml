@@ -1,0 +1,4 @@
+interface:
+  display_name: "Integrate MacInteractionKit"
+  short_description: "Add and verify macOS analytics and visual replay"
+  default_prompt: "Use $integrate-macinteractionkit to connect this Mac app to the hosted dashboard and verify clicks, tab timing, and visual replays end to end."

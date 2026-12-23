@@ -9,6 +9,22 @@ See where people click and how long they spend in each part of your macOS app. R
 
 <a href="https://macinteractionkit.ageoflever.com/demo/"><img src="Service/docs/replay.webp" width="960" alt="Play a sample editing session with click markers, a timeline and individual events"></a>
 
+## Integrate with Codex
+
+The [MacInteractionKit skill](skills/integrate-macinteractionkit/SKILL.md) guides Codex through app registration, SwiftUI or AppKit setup, privacy controls and replay verification. Install it once in Codex.
+
+```text
+Use $skill-installer to install skills/integrate-macinteractionkit from yuric/MacInteractionKit.
+```
+
+Then open your Mac app's repository and ask Codex on the next turn.
+
+```text
+$integrate-macinteractionkit Register this app and verify clicks, tab timing and visual replays end to end.
+```
+
+For a local trial, add `Use my local collector only`. Keep the upload token out of the prompt. The skill explains how to configure it for the packaged app.
+
 ## Start with the hosted service
 
 1. [Create an account](https://macinteractionkit.ageoflever.com/signup/) and register your app. The dashboard gives you a write-only upload token and a Swift snippet.
